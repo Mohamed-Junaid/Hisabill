@@ -8,6 +8,7 @@ import 'core/cloud/cloud_sync_service.dart';
 import 'core/data/hive_database.dart';
 import 'core/service_locator.dart' as di;
 import 'core/services/app_settings_service.dart';
+import 'core/services/code_push_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/billing/presentation/bloc/billing_bloc.dart';
 import 'features/customer/presentation/bloc/customer_bloc.dart';
@@ -30,6 +31,7 @@ void main() async {
     unawaited(CloudSyncService.instance.flushQueue());
   }
   runApp(const MyApp());
+  unawaited(CodePushService.instance.init());
 }
 
 class MyApp extends StatelessWidget {
@@ -105,6 +107,7 @@ class _CloudSyncBridgeState extends State<_CloudSyncBridge>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       CloudSyncService.instance.setAppForeground(true);
+      CodePushService.instance.checkInBackgroundIfDue();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {

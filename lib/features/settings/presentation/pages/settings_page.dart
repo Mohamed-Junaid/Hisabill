@@ -10,6 +10,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/responsive_center.dart';
 import '../../../../core/services/csv_service.dart';
 import '../../../../core/services/app_settings_service.dart';
+import '../../../../core/services/code_push_service.dart';
 import '../../../customer/presentation/bloc/customer_bloc.dart';
 import '../../../product/presentation/bloc/product_bloc.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
@@ -875,10 +876,93 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             ),
 
+            const SizedBox(height: 24),
+
+            // App Updates Section
+            _buildSectionHeader('App'),
+            ValueListenableBuilder<CodePushState>(
+              valueListenable: CodePushService.instance.stateNotifier,
+              builder: (context, updateState, _) {
+                final isRestartReady =
+                    updateState.status == CodePushStatus.restartRequired;
+                return _buildListGroup(
+                  children: [
+                    _buildListItem(
+                      icon: isRestartReady
+                          ? Icons.restart_alt_rounded
+                          : Icons.system_update_outlined,
+                      title: 'App Updates',
+                      subtitle: updateState.summaryText,
+                      trailingWidget: updateState.isBusy
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : isRestartReady
+                              ? Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.teal[50],
+                                    borderRadius: BorderRadius.circular(8),
+                                    border:
+                                        Border.all(color: Colors.teal[200]!),
+                                  ),
+                                  child: Text(
+                                    'RESTART',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.teal[800],
+                                    ),
+                                  ),
+                                )
+                              : Icon(Icons.refresh_rounded,
+                                  color: AppTheme.primaryColor),
+                      onTap: updateState.isBusy
+                          ? null
+                          : () => _handleCheckForUpdates(context),
+                    ),
+                  ],
+                );
+              },
+            ),
+
             const SizedBox(height: 48),
           ],
         ),
       ),
+      ),
+    );
+  }
+
+  Future<void> _handleCheckForUpdates(BuildContext context) async {
+    final result =
+        await CodePushService.instance.checkAndUpdate(userInitiated: true);
+    if (!context.mounted) return;
+
+    final (String message, Color? bgColor) = switch (result) {
+      CodePushStatus.restartRequired => (
+          'Update downloaded! Close and reopen the app to apply.',
+          Colors.green,
+        ),
+      CodePushStatus.upToDate => ('App is already up to date.', null),
+      CodePushStatus.unavailable => (
+          'Automatic updates are active in Shorebird release builds.',
+          null,
+        ),
+      CodePushStatus.error => (
+          'Could not check for updates right now.',
+          Colors.orange,
+        ),
+      _ => ('Update check finished.', null),
+    };
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: bgColor,
       ),
     );
   }
