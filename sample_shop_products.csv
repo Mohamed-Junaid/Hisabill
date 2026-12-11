@@ -1,0 +1,41 @@
+Name,Barcode,Selling Price,Purchase Price,Quantity,Category
+Mineral Water 500ml,6291001001014,1.50,0.75,48,Drinks
+Mineral Water 1.5L,6291001001021,2.50,1.30,30,Drinks
+Cola Can 330ml,6291001001038,3.00,1.90,36,Drinks
+Lemon Soda Can 330ml,6291001001045,3.00,1.90,24,Drinks
+Fresh Orange Juice 250ml,6291001001052,5.00,3.10,18,Drinks
+Mango Juice Tetra 200ml,6291001001069,2.00,1.25,40,Drinks
+Iced Coffee Can 240ml,6291001001076,6.00,4.00,14,Drinks
+Karak Chai Cup,,2.00,0.65,25,Drinks
+Fresh Milk 1L,6291001002011,7.00,5.20,16,Dairy
+Low Fat Laban 500ml,6291001002028,4.00,2.85,12,Dairy
+Cheddar Cheese Slices 200g,6291001002035,11.50,8.40,10,Dairy
+Plain Yogurt 400g,6291001002042,4.50,3.10,4,Dairy
+Salted Butter 200g,6291001002059,10.00,7.50,9,Dairy
+White Sliced Bread,6291001003018,4.50,3.20,12,Bakery
+Brown Toast Bread,6291001003025,5.50,3.90,8,Bakery
+Croissant Butter Pack,,6.00,3.60,6,Bakery
+Salted Potato Chips 45g,6291001004015,2.50,1.60,35,Snacks
+Cheese Corn Puffs 50g,6291001004022,2.50,1.60,28,Snacks
+Chocolate Biscuit Pack,6291001004039,4.00,2.70,22,Snacks
+Digestive Biscuits 250g,6291001004046,7.50,5.40,15,Snacks
+Milk Chocolate Bar 45g,6291001004053,4.50,3.00,30,Snacks
+Roasted Peanuts 150g,6291001004060,6.50,4.20,14,Snacks
+Basmati Rice 5kg,6291001005012,38.00,29.50,11,Groceries
+White Sugar 1kg,6291001005029,5.50,4.10,20,Groceries
+All Purpose Flour 1kg,6291001005036,5.00,3.60,18,Groceries
+Cooking Sunflower Oil 1.5L,6291001005043,16.50,12.80,14,Groceries
+Red Tea Loose 400g,6291001005050,14.00,10.20,10,Groceries
+Instant Coffee Jar 100g,6291001005067,18.00,13.50,3,Groceries
+Tomato Paste Tin 135g,6291001005074,3.00,2.05,24,Groceries
+Table Salt 700g,6291001005081,2.50,1.40,19,Groceries
+Chicken Noodles Pack 75g,6291001005098,2.00,1.30,45,Food
+Mixed Eggs Tray 15pcs,6291001005104,13.00,10.00,8,Food
+Club Sandwich Fresh,,12.00,6.50,0,Food
+Dishwashing Liquid 500ml,6291001006019,9.50,6.80,12,Household
+Laundry Detergent 1.5kg,6291001006026,22.00,16.50,9,Household
+Facial Tissue Box 150s,6291001006033,4.50,2.90,26,Household
+Garbage Bags Roll 30s,6291001006040,6.00,3.80,15,Household
+Bath Soap Bar 125g,6291001007016,4.00,2.60,20,Personal Care
+Herbal Toothpaste 100ml,6291001007023,8.50,5.90,14,Personal Care
+Hand Wash Liquid 250ml,6291001007030,9.00,6.10,11,Personal Care
