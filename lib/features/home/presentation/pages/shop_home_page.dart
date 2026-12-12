@@ -8,12 +8,30 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/responsive_center.dart';
 import '../../../customer/presentation/bloc/customer_bloc.dart';
 import '../../../product/presentation/bloc/product_bloc.dart';
+import '../../../purchase/presentation/bloc/purchase_bloc.dart';
 import '../../../sales/domain/entities/sale_order.dart';
 import '../../../sales/presentation/bloc/sales_bloc.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
+import '../../../supplier/presentation/bloc/supplier_bloc.dart';
 
 class ShopHomePage extends StatelessWidget {
   const ShopHomePage({super.key});
+
+  T? _maybeRead<T>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  T? _maybeWatch<T>(BuildContext context) {
+    try {
+      return context.watch<T>();
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +94,8 @@ class ShopHomePage extends StatelessWidget {
           context.read<SalesBloc>().add(LoadSalesEvent());
           context.read<ProductBloc>().add(LoadProducts());
           context.read<CustomerBloc>().add(LoadCustomersEvent());
+          _maybeRead<SupplierBloc>(context)?.add(LoadSuppliersEvent());
+          _maybeRead<PurchaseBloc>(context)?.add(LoadPurchasesEvent());
         },
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -253,7 +273,71 @@ class ShopHomePage extends StatelessWidget {
                   ],
                 ),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
+
+                if (_maybeWatch<SupplierBloc>(context) != null ||
+                    _maybeWatch<PurchaseBloc>(context) != null) ...[
+                  Builder(
+                    builder: (context) {
+                      final supBloc = _maybeWatch<SupplierBloc>(context);
+                      final purBloc = _maybeWatch<PurchaseBloc>(context);
+                      final supplierDue =
+                          supBloc?.state.totalOutstanding ?? 0.0;
+                      final supplierDueCount =
+                          supBloc?.state.suppliersWithBalanceCount ?? 0;
+                      final todayPurchases = (purBloc?.state.purchases ?? [])
+                          .where((p) =>
+                              p.status == 'completed' &&
+                              !p.createdAt.toLocal().isBefore(todayStart))
+                          .toList();
+                      final todayPurchaseTotal = todayPurchases.fold<double>(
+                        0.0,
+                        (sum, p) => sum + p.totalAmount,
+                      );
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 20),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _SummaryTile(
+                                label: 'To Pay (Suppliers)',
+                                value: AppSettingsService.instance
+                                    .format(supplierDue),
+                                subtitle: supplierDueCount > 0
+                                    ? '$supplierDueCount supplier${supplierDueCount == 1 ? '' : 's'}'
+                                    : 'All clear',
+                                icon: Icons.local_shipping_outlined,
+                                badgeBg: const Color(0xFFFEF3C7),
+                                badgeFg: AppTheme.warningColor,
+                                highlight: supplierDue > 0,
+                                onTap: () => context.push('/suppliers'),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _SummaryTile(
+                                label: "Today's Purchases",
+                                value: AppSettingsService.instance
+                                    .format(todayPurchaseTotal),
+                                subtitle: todayPurchases.isNotEmpty
+                                    ? '${todayPurchases.length} bill${todayPurchases.length == 1 ? '' : 's'}'
+                                    : 'Tap to view',
+                                icon: Icons.inventory_2_outlined,
+                                badgeBg: const Color(0xFFEFF6FF),
+                                badgeFg: const Color(0xFF2563EB),
+                                highlight: false,
+                                onTap: () => AppSettingsService.instance
+                                    .openPurchaseTransactions(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ] else
+                  const SizedBox(height: 8),
 
                 // Quick Actions
                 const Text(
@@ -279,6 +363,20 @@ class ShopHomePage extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: _QuickActionButton(
+                        icon: Icons.playlist_add_check_rounded,
+                        label: 'Record Purchase',
+                        bg: const Color(0xFFF5F3FF),
+                        fg: const Color(0xFF7C3AED),
+                        onTap: () => context.push('/products/receive'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _QuickActionButton(
                         icon: Icons.currency_exchange_rounded,
                         label: 'Collect Credit',
                         bg: const Color(0xFFFFF7ED),
@@ -289,12 +387,11 @@ class ShopHomePage extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: _QuickActionButton(
-                        icon: Icons.inventory_2_outlined,
-                        label: 'Check Stock',
+                        icon: Icons.local_shipping_outlined,
+                        label: 'Pay Suppliers',
                         bg: const Color(0xFFECFDF5),
                         fg: const Color(0xFF16A34A),
-                        onTap: () => AppSettingsService.instance
-                            .switchTab(AppSettingsService.tabInventory),
+                        onTap: () => context.push('/suppliers'),
                       ),
                     ),
                   ],

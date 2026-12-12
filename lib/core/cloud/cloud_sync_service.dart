@@ -7,9 +7,11 @@ import 'package:uuid/uuid.dart';
 
 import '../../features/customer/data/models/customer_model.dart';
 import '../../features/product/data/models/product_model.dart';
+import '../../features/purchase/data/models/purchase_order_model.dart';
 import '../../features/sales/data/models/sale_order_model.dart';
 import '../../features/shop/data/models/shop_model.dart';
 import '../../features/shop/data/repositories/shop_repository_impl.dart';
+import '../../features/supplier/data/models/supplier_model.dart';
 import '../data/hive_database.dart';
 import 'cloud_auth_service.dart';
 import 'supabase_config.dart';
@@ -28,6 +30,8 @@ enum CloudSyncEntity {
   products,
   customers,
   sales,
+  suppliers,
+  purchases,
 }
 
 /// Pure helpers for skew-free server watermark synchronization.
@@ -311,6 +315,44 @@ class CloudSyncService {
       case 'update_shop':
         await client.from('shops').update(payload).eq('id', shopId);
         break;
+
+      case 'upsert_supplier':
+        await client.from('suppliers').upsert(payload);
+        break;
+
+      case 'adjust_supplier_credit':
+        await client.rpc('adjust_supplier_credit_atomic', params: payload);
+        break;
+
+      case 'create_purchase':
+        final assignedPurchase =
+            await client.rpc('create_purchase_atomic', params: payload);
+        if (assignedPurchase is int &&
+            Hive.isBoxOpen(HiveDatabase.purchasesBoxName)) {
+          final purchaseId = payload['p_purchase_id'] as String?;
+          final existing = purchaseId != null
+              ? HiveDatabase.purchasesBox.get(purchaseId)
+              : null;
+          if (existing != null &&
+              existing.purchaseNumber != assignedPurchase) {
+            await HiveDatabase.purchasesBox.put(
+              purchaseId,
+              PurchaseOrderModel.fromEntity(
+                existing.copyWith(purchaseNumber: assignedPurchase),
+              ),
+            );
+            _remoteChangesController.add({CloudSyncEntity.purchases});
+          }
+        }
+        break;
+
+      case 'update_purchase_status':
+        await client
+            .from('purchase_orders')
+            .update({'status': payload['status']})
+            .eq('id', payload['purchase_id'] as String)
+            .eq('shop_id', shopId);
+        break;
     }
   }
 
@@ -451,6 +493,83 @@ class CloudSyncService {
         }
       }
 
+      // 6. Suppliers
+      if (Hive.isBoxOpen(HiveDatabase.suppliersBoxName)) {
+        var supQuery = client.from('suppliers').select().eq('shop_id', shopId);
+        if (cutoffIso != null) {
+          supQuery = supQuery.gte('updated_at', cutoffIso);
+        }
+        final supRows = await supQuery;
+        for (final row in supRows) {
+          maxServerUpdatedAt = pickLatestServerTimestamp(
+              maxServerUpdatedAt, [row['updated_at']]);
+          final id = row['id'] as String;
+          if (row['deleted_at'] != null) {
+            if (HiveDatabase.suppliersBox.containsKey(id)) {
+              await HiveDatabase.suppliersBox.delete(id);
+              changedEntities.add(CloudSyncEntity.suppliers);
+            }
+          } else {
+            final model = SupplierModel.fromCloudJson(row);
+            final existing = HiveDatabase.suppliersBox.get(id);
+            if (existing != model ||
+                isStrictlyNewerTimestamp(row['updated_at'], lastSyncRaw)) {
+              await HiveDatabase.suppliersBox.put(id, model);
+              changedEntities.add(CloudSyncEntity.suppliers);
+            }
+          }
+        }
+      }
+
+      // 7. Purchase orders + line items
+      if (Hive.isBoxOpen(HiveDatabase.purchasesBoxName)) {
+        var purQuery = client
+            .from('purchase_orders')
+            .select('*, purchase_order_items(*)')
+            .eq('shop_id', shopId);
+        if (cutoffIso != null) {
+          purQuery = purQuery.gte('updated_at', cutoffIso);
+        }
+        final purRows = await purQuery;
+        for (final row in purRows) {
+          maxServerUpdatedAt = pickLatestServerTimestamp(
+              maxServerUpdatedAt, [row['updated_at']]);
+          final rawItems = (row['purchase_order_items'] as List?) ?? const [];
+          final items = rawItems
+              .map((e) => PurchaseOrderItemModel.fromCloudJson(
+                  Map<String, dynamic>.from(e)))
+              .toList();
+          final purchase = PurchaseOrderModel.fromCloudJson(row, items);
+          final existing = HiveDatabase.purchasesBox.get(purchase.id);
+          if (existing != purchase ||
+              isStrictlyNewerTimestamp(row['updated_at'], lastSyncRaw)) {
+            await HiveDatabase.purchasesBox.put(purchase.id, purchase);
+            changedEntities.add(CloudSyncEntity.purchases);
+          }
+        }
+      }
+
+      // 8. Supplier payments ledger
+      if (Hive.isBoxOpen(HiveDatabase.supplierPaymentsBoxName)) {
+        var supPayQuery =
+            client.from('supplier_payments').select().eq('shop_id', shopId);
+        if (cutoffIso != null) {
+          supPayQuery = supPayQuery.gte('updated_at', cutoffIso);
+        }
+        final supPayRows = await supPayQuery;
+        for (final row in supPayRows) {
+          maxServerUpdatedAt = pickLatestServerTimestamp(
+              maxServerUpdatedAt, [row['updated_at']]);
+          final payment = SupplierPaymentModel.fromCloudJson(row);
+          final existing = HiveDatabase.supplierPaymentsBox.get(payment.id);
+          if (existing != payment ||
+              isStrictlyNewerTimestamp(row['updated_at'], lastSyncRaw)) {
+            await HiveDatabase.supplierPaymentsBox.put(payment.id, payment);
+            changedEntities.add(CloudSyncEntity.suppliers);
+          }
+        }
+      }
+
       if (maxServerUpdatedAt != null) {
         await metaBox.put(_lastSyncedAtKey, maxServerUpdatedAt);
       }
@@ -522,6 +641,37 @@ class CloudSyncService {
       });
     }
 
+    if (Hive.isBoxOpen(HiveDatabase.suppliersBoxName)) {
+      for (final s in HiveDatabase.suppliersBox.values) {
+        await enqueue('upsert_supplier', s.toCloudJson(shopId));
+      }
+    }
+
+    if (Hive.isBoxOpen(HiveDatabase.purchasesBoxName)) {
+      for (final p in HiveDatabase.purchasesBox.values) {
+        await enqueue('create_purchase', {
+          'p_purchase_id': p.id,
+          'p_shop_id': shopId,
+          'p_purchase_number': p.purchaseNumber,
+          'p_created_at': p.createdAt.toUtc().toIso8601String(),
+          'p_total_amount': p.totalAmount,
+          'p_payment_method': p.paymentMethod,
+          'p_status': p.status,
+          'p_supplier_id': p.supplierId,
+          'p_supplier_name': p.supplierName,
+          'p_paid_amount': p.paidAmount,
+          'p_credit_amount': p.creditAmount,
+          'p_invoice_number': p.invoiceNumber,
+          'p_note': p.note,
+          'p_created_by_name': CloudAuthService.instance.activeUserName,
+          'p_device_platform': defaultTargetPlatform.name,
+          'p_items': p.items
+              .map((i) => PurchaseOrderItemModel.fromEntity(i).toCloudJson())
+              .toList(),
+        });
+      }
+    }
+
     await flushQueue();
   }
 
@@ -562,6 +712,23 @@ class CloudSyncService {
           if (existing != model) {
             await HiveDatabase.customersBox.put(id, model);
             _remoteChangesController.add({CloudSyncEntity.customers});
+          }
+        }
+      } else if (table == 'suppliers' &&
+          Hive.isBoxOpen(HiveDatabase.suppliersBoxName)) {
+        final id = (isDelete ? oldRow['id'] : newRow['id']) as String?;
+        if (id == null || id.isEmpty) return;
+        if (isDelete || newRow['deleted_at'] != null) {
+          if (HiveDatabase.suppliersBox.containsKey(id)) {
+            await HiveDatabase.suppliersBox.delete(id);
+            _remoteChangesController.add({CloudSyncEntity.suppliers});
+          }
+        } else if (newRow.isNotEmpty) {
+          final model = SupplierModel.fromCloudJson(newRow);
+          final existing = HiveDatabase.suppliersBox.get(id);
+          if (existing != model) {
+            await HiveDatabase.suppliersBox.put(id, model);
+            _remoteChangesController.add({CloudSyncEntity.suppliers});
           }
         }
       } else if (table == 'shops' && !isDelete && newRow.isNotEmpty) {
@@ -659,6 +826,27 @@ class CloudSyncService {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'credit_payments',
+          filter: filter,
+          callback: onChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'suppliers',
+          filter: filter,
+          callback: onChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'purchase_orders',
+          filter: filter,
+          callback: onChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'supplier_payments',
           filter: filter,
           callback: onChange,
         )

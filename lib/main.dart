@@ -13,10 +13,12 @@ import 'core/theme/app_theme.dart';
 import 'features/billing/presentation/bloc/billing_bloc.dart';
 import 'features/customer/presentation/bloc/customer_bloc.dart';
 import 'features/product/presentation/bloc/product_bloc.dart';
+import 'features/purchase/presentation/bloc/purchase_bloc.dart';
 import 'features/shop/presentation/bloc/shop_bloc.dart';
 import 'features/settings/presentation/bloc/printer_bloc.dart';
 import 'features/settings/presentation/bloc/printer_event.dart';
 import 'features/sales/presentation/bloc/sales_bloc.dart';
+import 'features/supplier/presentation/bloc/supplier_bloc.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,6 +57,12 @@ class MyApp extends StatelessWidget {
         BlocProvider<CustomerBloc>(
             create: (context) =>
                 di.sl<CustomerBloc>()..add(LoadCustomersEvent())),
+        BlocProvider<SupplierBloc>(
+            create: (context) =>
+                di.sl<SupplierBloc>()..add(LoadSuppliersEvent())),
+        BlocProvider<PurchaseBloc>(
+            create: (context) =>
+                di.sl<PurchaseBloc>()..add(LoadPurchasesEvent())),
       ],
       child: _CloudSyncBridge(
         child: MaterialApp.router(
@@ -95,6 +103,12 @@ class _CloudSyncBridgeState extends State<_CloudSyncBridge>
       }
       if (entities.contains(CloudSyncEntity.customers)) {
         context.read<CustomerBloc>().add(LoadCustomersEvent());
+      }
+      if (entities.contains(CloudSyncEntity.suppliers)) {
+        context.read<SupplierBloc>().add(LoadSuppliersEvent());
+      }
+      if (entities.contains(CloudSyncEntity.purchases)) {
+        context.read<PurchaseBloc>().add(LoadPurchasesEvent());
       }
       if (entities.contains(CloudSyncEntity.shop)) {
         context.read<ShopBloc>().add(LoadShopEvent());

@@ -114,11 +114,17 @@ class ProductRepositoryImpl implements ProductRepository {
       final Map<String, ProductModel> map = {};
 
       for (final product in products) {
-        final existing = product.barcode.trim().isNotEmpty
+        final trimmedBarcode = product.barcode.trim();
+        final trimmedNameLower = product.name.trim().toLowerCase();
+        final existing = trimmedBarcode.isNotEmpty
             ? box.values
-                .where((p) => p.barcode.trim() == product.barcode.trim())
+                .where((p) => p.barcode.trim() == trimmedBarcode)
                 .firstOrNull
-            : null;
+            : box.values
+                .where((p) =>
+                    p.barcode.trim().isEmpty &&
+                    p.name.trim().toLowerCase() == trimmedNameLower)
+                .firstOrNull;
 
         if (existing != null) {
           map[existing.id] = ProductModel(

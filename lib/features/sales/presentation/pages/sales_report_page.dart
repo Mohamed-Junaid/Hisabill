@@ -138,6 +138,34 @@ class _SalesReportPageState extends State<SalesReportPage> {
     }
   }
 
+  Future<void> _shareClosingSummary(SalesProfitSummary summary) async {
+    final fmt = AppSettingsService.instance.format;
+    final taxLabel = AppSettingsService.instance.taxName;
+    final buffer = StringBuffer();
+    buffer.writeln('=== SALES & VAT SUMMARY (${_periodSummaryLabel()}) ===');
+    buffer.writeln('Bills: ${summary.totalOrders} (${summary.unitsSold} units)');
+    buffer.writeln('Total Sales: ${fmt(summary.totalRevenue)}');
+    if (summary.totalTax > 0 || summary.totalDiscount > 0) {
+      buffer.writeln('Net Taxable Sales: ${fmt(summary.netSales)}');
+    }
+    if (summary.totalTax > 0) {
+      buffer.writeln('$taxLabel Collected: ${fmt(summary.totalTax)}');
+    }
+    if (summary.totalDiscount > 0) {
+      buffer.writeln('Discounts: -${fmt(summary.totalDiscount)}');
+    }
+    if (summary.hasProfitData) {
+      buffer.writeln('Est. Profit: ${fmt(summary.estimatedProfit)}');
+    }
+    buffer.writeln('--------------------------------');
+    buffer.writeln('Cash: ${fmt(summary.cashRevenue)}');
+    buffer.writeln('Card: ${fmt(summary.cardRevenue)}');
+    buffer.writeln('UPI: ${fmt(summary.upiRevenue)}');
+    buffer.writeln('Credit: ${fmt(summary.creditRevenue)}');
+
+    await SharePlus.instance.share(ShareParams(text: buffer.toString()));
+  }
+
   Future<void> _exportSalesReport(
     SalesProfitSummary summary,
     List<Product> catalog,
@@ -563,6 +591,21 @@ class _SalesReportPageState extends State<SalesReportPage> {
                     width: cardWidth,
                     child: _PaymentSplitCard(summary: summary),
                   ),
+                  if (summary.totalTax > 0 ||
+                      AppSettingsService.instance.isTaxEnabled)
+                    SizedBox(
+                      width: cardWidth,
+                      child: _ReportMetricCard(
+                        title:
+                            '${AppSettingsService.instance.taxName.toUpperCase()} COLLECTED',
+                        value: AppSettingsService.instance
+                            .format(summary.totalTax),
+                        subtitle:
+                            'Taxable Net Sales: ${AppSettingsService.instance.format(summary.netSales)}',
+                        icon: Icons.account_balance_wallet_outlined,
+                        iconColor: Colors.teal[700]!,
+                      ),
+                    ),
                 ],
               );
             },
@@ -606,24 +649,52 @@ class _SalesReportPageState extends State<SalesReportPage> {
               ],
             ),
           const SizedBox(height: 24),
-          SizedBox(
-            width: double.infinity,
-            height: 50,
-            child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.primaryColor,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+          Row(
+            children: [
+              Expanded(
+                flex: 3,
+                child: SizedBox(
+                  height: 50,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.primaryColor,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(
+                      'Export ${_periodSummaryLabel()} (CSV)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => _exportSalesReport(summary, catalog),
+                  ),
                 ),
               ),
-              icon: const Icon(Icons.download_rounded),
-              label: Text(
-                'Export ${_periodSummaryLabel()} Report (CSV)',
-                style: const TextStyle(fontWeight: FontWeight.bold),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(Icons.share, size: 18),
+                    label: const Text(
+                      'Share',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    onPressed: () => _shareClosingSummary(summary),
+                  ),
+                ),
               ),
-              onPressed: () => _exportSalesReport(summary, catalog),
-            ),
+            ],
           ),
         ],
       ),

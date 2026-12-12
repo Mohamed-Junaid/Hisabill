@@ -37,7 +37,7 @@ class AppSettingsService {
       name: 'Indian Rupee (INR)',
       flag: '🇮🇳',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'GST',
       defaultTaxRate: 18.0,
       defaultTaxEnabled: true,
     ),
@@ -47,7 +47,7 @@ class AppSettingsService {
       name: 'UAE Dirham (AED)',
       flag: '🇦🇪',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 5.0,
       defaultTaxEnabled: true,
     ),
@@ -57,7 +57,7 @@ class AppSettingsService {
       name: 'Saudi Riyal (SAR)',
       flag: '🇸🇦',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 15.0,
       defaultTaxEnabled: true,
     ),
@@ -67,7 +67,7 @@ class AppSettingsService {
       name: 'Kuwaiti Dinar (KWD)',
       flag: '🇰🇼',
       decimals: 3,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 0.0,
       defaultTaxEnabled: false,
     ),
@@ -77,7 +77,7 @@ class AppSettingsService {
       name: 'Bahraini Dinar (BHD)',
       flag: '🇧🇭',
       decimals: 3,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 10.0,
       defaultTaxEnabled: true,
     ),
@@ -87,7 +87,7 @@ class AppSettingsService {
       name: 'Qatari Riyal (QAR)',
       flag: '🇶🇦',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 0.0,
       defaultTaxEnabled: false,
     ),
@@ -97,7 +97,7 @@ class AppSettingsService {
       name: 'Omani Rial (OMR)',
       flag: '🇴🇲',
       decimals: 3,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 5.0,
       defaultTaxEnabled: true,
     ),
@@ -107,7 +107,7 @@ class AppSettingsService {
       name: 'US Dollar (USD)',
       flag: '🇺🇸',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'Sales Tax',
       defaultTaxRate: 7.0,
       defaultTaxEnabled: true,
     ),
@@ -117,7 +117,7 @@ class AppSettingsService {
       name: 'Euro (EUR)',
       flag: '🇪🇺',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 20.0,
       defaultTaxEnabled: true,
     ),
@@ -127,7 +127,7 @@ class AppSettingsService {
       name: 'British Pound (GBP)',
       flag: '🇬🇧',
       decimals: 2,
-      defaultTaxName: 'Tax',
+      defaultTaxName: 'VAT',
       defaultTaxRate: 20.0,
       defaultTaxEnabled: true,
     ),
@@ -137,13 +137,17 @@ class AppSettingsService {
   late final ValueNotifier<String> taxNameNotifier;
   late final ValueNotifier<bool> vatEnabledNotifier;
   late final ValueNotifier<double> vatRateNotifier;
+  late final ValueNotifier<bool> taxInclusiveNotifier;
   late final ValueNotifier<String> lastPaymentMethodNotifier;
   late final ValueNotifier<bool> autoPrintNotifier;
+  late final ValueNotifier<bool> autoShowEBillNotifier;
   late final ValueNotifier<int> lowStockThresholdNotifier;
   late final ValueNotifier<List<String>> customCategoriesNotifier;
   final ValueNotifier<String> lastSupplierNotifier = ValueNotifier<String>('');
   final ValueNotifier<List<String>> recentSuppliersNotifier =
       ValueNotifier<List<String>>(const []);
+  final ValueNotifier<String> lastPurchasePaymentMethodNotifier =
+      ValueNotifier<String>('Cash');
 
   // Navigation & cross-tab quick filters (ooOoo: Home, Inventory, SCAN, Transactions, More)
   static const int tabHome = 0;
@@ -155,6 +159,8 @@ class AppSettingsService {
 
   final ValueNotifier<int> navIndexNotifier = ValueNotifier<int>(tabHome);
   final ValueNotifier<bool> inventoryLowStockOnlyNotifier =
+      ValueNotifier<bool>(false);
+  final ValueNotifier<bool> openPurchasesInTransactionsNotifier =
       ValueNotifier<bool>(false);
 
   Future<void> init() async {
@@ -185,6 +191,11 @@ class AppSettingsService {
             .toDouble();
     vatRateNotifier = ValueNotifier<double>(savedTaxRate);
 
+    // Load Tax inclusive mode (default false = added at checkout)
+    final savedTaxInclusive =
+        box.get('tax_inclusive', defaultValue: false) as bool;
+    taxInclusiveNotifier = ValueNotifier<bool>(savedTaxInclusive);
+
     // Smart Defaults: Last-used payment method
     final defaultMethod = matchedCurrency.code == 'INR' ? 'Cash' : 'Card';
     final savedPayment =
@@ -196,6 +207,10 @@ class AppSettingsService {
     final savedAutoPrint =
         box.get('auto_print_receipt', defaultValue: hasSavedPrinter) as bool;
     autoPrintNotifier = ValueNotifier<bool>(savedAutoPrint);
+
+    final savedAutoEBill =
+        box.get('auto_show_ebill', defaultValue: false) as bool;
+    autoShowEBillNotifier = ValueNotifier<bool>(savedAutoEBill);
 
     // Smart Defaults: Default low-stock alert threshold
     final savedLowStock =
@@ -219,6 +234,10 @@ class AppSettingsService {
         .map((e) => e.toString().trim())
         .where((e) => e.isNotEmpty)
         .toList();
+    final savedPurchasePay =
+        box.get('last_purchase_payment_method', defaultValue: 'Cash') as String;
+    lastPurchasePaymentMethodNotifier.value =
+        savedPurchasePay.isEmpty ? 'Cash' : savedPurchasePay;
   }
 
   // Getters
@@ -229,8 +248,10 @@ class AppSettingsService {
   bool get isVatEnabled => vatEnabledNotifier.value;
   double get taxRate => vatRateNotifier.value;
   double get vatRate => vatRateNotifier.value;
+  bool get isTaxInclusive => taxInclusiveNotifier.value;
   String get lastPaymentMethod => lastPaymentMethodNotifier.value;
   bool get autoPrintReceipt => autoPrintNotifier.value;
+  bool get autoShowEBill => autoShowEBillNotifier.value;
   int get defaultLowStockThreshold => lowStockThresholdNotifier.value;
   List<String> get customCategories => customCategoriesNotifier.value;
 
@@ -247,11 +268,25 @@ class AppSettingsService {
 
   // Calculations
   double calculateVat(double subtotal) {
-    if (!isTaxEnabled) return 0.0;
+    if (!isTaxEnabled || taxRate <= 0) return 0.0;
+    if (isTaxInclusive) {
+      final net = subtotal / (1.0 + (taxRate / 100.0));
+      return subtotal - net;
+    }
     return subtotal * (taxRate / 100.0);
   }
 
+  double calculateNetSubtotal(double subtotal) {
+    if (!isTaxEnabled || taxRate <= 0) return subtotal;
+    if (isTaxInclusive) {
+      return subtotal - calculateVat(subtotal);
+    }
+    return subtotal;
+  }
+
   double calculateGrandTotal(double subtotal) {
+    if (!isTaxEnabled || taxRate <= 0) return subtotal;
+    if (isTaxInclusive) return subtotal;
     return subtotal + calculateVat(subtotal);
   }
 
@@ -297,6 +332,20 @@ class AppSettingsService {
     }
   }
 
+  Future<void> setTaxInclusive(bool inclusive) async {
+    taxInclusiveNotifier.value = inclusive;
+    if (persistToHive) {
+      await HiveDatabase.settingsBox.put('tax_inclusive', inclusive);
+    }
+  }
+
+  Future<void> setAutoShowEBill(bool enabled) async {
+    autoShowEBillNotifier.value = enabled;
+    if (persistToHive) {
+      await HiveDatabase.settingsBox.put('auto_show_ebill', enabled);
+    }
+  }
+
   Future<void> setLastPaymentMethod(String method) async {
     lastPaymentMethodNotifier.value = method;
     if (persistToHive) {
@@ -334,6 +383,14 @@ class AppSettingsService {
 
   String get lastPurchaseSupplier => lastSupplierNotifier.value;
   List<String> get recentPurchaseSuppliers => recentSuppliersNotifier.value;
+  String get lastPurchasePaymentMethod => lastPurchasePaymentMethodNotifier.value;
+
+  Future<void> setLastPurchasePaymentMethod(String method) async {
+    lastPurchasePaymentMethodNotifier.value = method;
+    if (persistToHive) {
+      await HiveDatabase.settingsBox.put('last_purchase_payment_method', method);
+    }
+  }
 
   Future<void> rememberPurchaseSupplier(String supplier) async {
     final trimmed = supplier.trim();
@@ -358,5 +415,10 @@ class AppSettingsService {
   void openInventoryLowStock() {
     inventoryLowStockOnlyNotifier.value = true;
     navIndexNotifier.value = tabInventory;
+  }
+
+  void openPurchaseTransactions() {
+    openPurchasesInTransactionsNotifier.value = true;
+    navIndexNotifier.value = tabTransactions;
   }
 }

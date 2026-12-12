@@ -50,6 +50,9 @@ dependencies:
   path_provider: ^2.1.6
   supabase_flutter: ^2.18.3
   shorebird_code_push: ^2.0.7
+  spreadsheet_decoder: ^2.3.0
+  archive: ^3.6.1
+  xml: ^6.6.1
 
 dev_dependencies:
   flutter_test:

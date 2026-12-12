@@ -9,6 +9,10 @@ import '../../../../core/utils/app_validators.dart';
 import '../../../../core/widgets/input_label.dart';
 import '../../../../core/widgets/primary_button.dart';
 import '../../../../core/widgets/responsive_center.dart';
+import '../../../purchase/domain/entities/purchase_order.dart';
+import '../../../purchase/presentation/bloc/purchase_bloc.dart';
+import '../../../supplier/domain/entities/supplier.dart';
+import '../../../supplier/presentation/bloc/supplier_bloc.dart';
 import '../../domain/entities/product.dart';
 import '../bloc/product_bloc.dart';
 
@@ -52,9 +56,11 @@ class _ReceiveStockEntry {
 }
 
 /// One-screen Purchase Bill / Restock workflow:
-/// scan/search products, add new items inline, adjust quantities, and save all in one tap.
+/// select supplier, scan/search products, add new items inline, choose Cash/Card/UPI/Credit, and save all in one tap.
 class ReceiveStockPage extends StatefulWidget {
-  const ReceiveStockPage({super.key});
+  final Supplier? initialSupplier;
+
+  const ReceiveStockPage({super.key, this.initialSupplier});
 
   @override
   State<ReceiveStockPage> createState() => _ReceiveStockPageState();
@@ -63,21 +69,42 @@ class ReceiveStockPage extends StatefulWidget {
 class _ReceiveStockPageState extends State<ReceiveStockPage> {
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _supplierController = TextEditingController();
+  final TextEditingController _amountPaidController = TextEditingController();
+  final TextEditingController _manualBillTotalController =
+      TextEditingController();
+  final TextEditingController _invoiceController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
 
   final List<_ReceiveStockEntry> _entries = [];
   String _searchQuery = '';
+  String _supplierQuery = '';
+  Supplier? _selectedSupplier;
+  late String _paymentMethod;
+  bool _showOptionalNote = false;
 
   @override
   void initState() {
     super.initState();
-    final remembered = AppSettingsService.instance.lastPurchaseSupplier;
-    if (remembered.isNotEmpty) {
-      _supplierController.text = remembered;
+    _paymentMethod = AppSettingsService.instance.lastPurchasePaymentMethod;
+    _selectedSupplier = widget.initialSupplier;
+    if (_selectedSupplier != null) {
+      _supplierController.text = _selectedSupplier!.name;
+    } else {
+      final remembered = AppSettingsService.instance.lastPurchaseSupplier;
+      if (remembered.isNotEmpty) {
+        _supplierController.text = remembered;
+        _supplierQuery = remembered;
+      }
     }
+
     _searchController.addListener(() {
       setState(() {
         _searchQuery = _searchController.text.trim();
+      });
+    });
+    _supplierController.addListener(() {
+      setState(() {
+        _supplierQuery = _supplierController.text.trim();
       });
     });
   }
@@ -86,8 +113,61 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
   void dispose() {
     _searchController.dispose();
     _supplierController.dispose();
+    _amountPaidController.dispose();
+    _manualBillTotalController.dispose();
+    _invoiceController.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  T? _maybeRead<T>(BuildContext context) {
+    try {
+      return context.read<T>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<Supplier> _watchSuppliers(BuildContext context) {
+    try {
+      return context.watch<SupplierBloc>().state.suppliers;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  double get _computedItemsCost =>
+      _entries.fold<double>(0.0, (sum, entry) => sum + entry.lineCost);
+
+  double get _effectiveBillTotal {
+    final manual = double.tryParse(_manualBillTotalController.text.trim());
+    if (manual != null && manual >= 0) {
+      return manual;
+    }
+    return _computedItemsCost;
+  }
+
+  double get _amountPaidNow {
+    final parsed = double.tryParse(_amountPaidController.text.trim());
+    if (parsed == null || parsed < 0) return 0.0;
+    return parsed;
+  }
+
+  void _selectSupplier(Supplier supplier) {
+    setState(() {
+      _selectedSupplier = supplier;
+      _supplierController.text = supplier.name;
+      _supplierQuery = supplier.name;
+    });
+  }
+
+  Supplier? _resolveExistingSupplierByName(
+      String name, List<Supplier> suppliers) {
+    final lower = name.trim().toLowerCase();
+    if (lower.isEmpty) return null;
+    return suppliers
+        .where((s) => s.name.trim().toLowerCase() == lower)
+        .firstOrNull;
   }
 
   void _addExistingProduct(Product product, {int qty = 1}) {
@@ -113,6 +193,24 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
     _searchFocus.requestFocus();
   }
 
+  Future<void> _promptAndAddProduct(Product product) async {
+    final existingIdx =
+        _entries.indexWhere((e) => e.baseProduct.id == product.id);
+    final inBillQty = existingIdx >= 0 ? _entries[existingIdx].receivedQty : 0;
+
+    final qtyToAdd = await showDialog<int>(
+      context: context,
+      builder: (_) => _QuantityAdderDialog(
+        product: product,
+        alreadyInBillQty: inBillQty,
+      ),
+    );
+
+    if (qtyToAdd != null && qtyToAdd > 0 && mounted) {
+      _addExistingProduct(product, qty: qtyToAdd);
+    }
+  }
+
   Future<void> _handleScan(List<Product> catalog) async {
     final code = await context.push<String>('/scanner');
     if (code == null || code.trim().isEmpty || !mounted) return;
@@ -132,7 +230,7 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
         .where((p) => p.barcode.trim().toLowerCase() == lower)
         .firstOrNull;
     if (barcodeMatch != null) {
-      _addExistingProduct(barcodeMatch);
+      await _promptAndAddProduct(barcodeMatch);
       return;
     }
 
@@ -141,10 +239,21 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
       (e) => e.baseProduct.barcode.trim().toLowerCase() == lower,
     );
     if (draftMatchIdx >= 0) {
-      setState(() {
-        _entries[draftMatchIdx].receivedQty += 1;
-        _searchController.clear();
-      });
+      final draftEntry = _entries[draftMatchIdx];
+      final qtyToAdd = await showDialog<int>(
+        context: context,
+        builder: (_) => _QuantityAdderDialog(
+          product: draftEntry.baseProduct.copyWith(stock: 0),
+          alreadyInBillQty: draftEntry.receivedQty,
+        ),
+      );
+      if (qtyToAdd != null && qtyToAdd > 0 && mounted) {
+        setState(() {
+          _entries[draftMatchIdx].receivedQty += qtyToAdd;
+          _searchController.clear();
+        });
+        _searchFocus.requestFocus();
+      }
       return;
     }
 
@@ -155,7 +264,7 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
         .toList();
 
     if (nameMatches.length == 1) {
-      _addExistingProduct(nameMatches.first);
+      await _promptAndAddProduct(nameMatches.first);
       return;
     }
 
@@ -219,10 +328,69 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
 
   Future<void> _saveAll() async {
     if (_entries.isEmpty) return;
-    final supplier = _supplierController.text.trim();
-    if (supplier.isNotEmpty) {
-      await AppSettingsService.instance.rememberPurchaseSupplier(supplier);
+
+    final supplierBloc = _maybeRead<SupplierBloc>(context);
+    final purchaseBloc = _maybeRead<PurchaseBloc>(context);
+    final suppliers = supplierBloc?.state.suppliers ?? const <Supplier>[];
+
+    final typedSupplier = _supplierController.text.trim();
+    Supplier? resolvedSupplier = _selectedSupplier ??
+        _resolveExistingSupplierByName(typedSupplier, suppliers);
+
+    // Refresh live supplier reference if present in SupplierBloc
+    if (resolvedSupplier != null) {
+      resolvedSupplier = suppliers
+              .where((s) => s.id == resolvedSupplier!.id)
+              .firstOrNull ??
+          resolvedSupplier;
     }
+
+    final isCredit = _paymentMethod == 'Credit';
+    final billTotal = _effectiveBillTotal;
+
+    if (isCredit) {
+      if (resolvedSupplier == null && typedSupplier.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select or type a supplier for Credit.'),
+            backgroundColor: AppTheme.warningColor,
+          ),
+        );
+        return;
+      }
+      if (billTotal <= 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Enter Purchase Price on items or Bill Amount for Credit.'),
+            backgroundColor: AppTheme.warningColor,
+          ),
+        );
+        return;
+      }
+    }
+
+    // Auto-create supplier record when user typed a new supplier name (and SupplierBloc exists)
+    if (resolvedSupplier == null &&
+        typedSupplier.isNotEmpty &&
+        supplierBloc != null) {
+      final created = Supplier(
+        id: const Uuid().v4(),
+        name: typedSupplier,
+        phone: '',
+        balance: 0.0,
+        updatedAt: DateTime.now(),
+      );
+      supplierBloc.add(AddOrUpdateSupplierEvent(created));
+      resolvedSupplier = created;
+    }
+
+    final supplierName = resolvedSupplier?.name ?? typedSupplier;
+    if (supplierName.isNotEmpty) {
+      await AppSettingsService.instance.rememberPurchaseSupplier(supplierName);
+    }
+    await AppSettingsService.instance
+        .setLastPurchasePaymentMethod(_paymentMethod);
     if (!mounted) return;
 
     final productsToSave = _entries.map((e) => e.toUpdatedProduct()).toList();
@@ -233,9 +401,61 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
           ReceivePurchaseBill(
             productsToSave: productsToSave,
             totalAddedUnits: totalUnits,
-            supplierName: supplier.isEmpty ? null : supplier,
+            supplierName: supplierName.isEmpty ? null : supplierName,
           ),
         );
+
+    if (purchaseBloc != null) {
+      final double paidNow =
+          isCredit ? _amountPaidNow.clamp(0.0, billTotal) : billTotal;
+      final double creditAdded =
+          isCredit ? (billTotal - paidNow).clamp(0.0, billTotal) : 0.0;
+      final nextNum = purchaseBloc.state.nextPurchaseNumber;
+
+      final purchaseItems = _entries
+          .map(
+            (e) => PurchaseOrderItem(
+              productId: e.baseProduct.id,
+              productName: e.baseProduct.name,
+              barcode: e.baseProduct.barcode,
+              unitCost: e.purchasePrice ?? 0.0,
+              sellingPrice: e.sellingPrice,
+              quantity: e.receivedQty,
+              total: e.lineCost,
+            ),
+          )
+          .toList();
+
+      final purchaseOrder = PurchaseOrder(
+        id: const Uuid().v4(),
+        purchaseNumber: nextNum,
+        createdAt: DateTime.now(),
+        items: purchaseItems,
+        totalAmount: billTotal,
+        paymentMethod: _paymentMethod,
+        status: 'completed',
+        supplierId: resolvedSupplier?.id,
+        supplierName: supplierName.isEmpty ? null : supplierName,
+        paidAmount: paidNow,
+        creditAmount: creditAdded > 0 ? creditAdded : null,
+        invoiceNumber: _invoiceController.text.trim().isEmpty
+            ? null
+            : _invoiceController.text.trim(),
+      );
+
+      purchaseBloc.add(CreatePurchaseEvent(purchaseOrder));
+
+      if (isCredit && creditAdded > 0 && resolvedSupplier != null) {
+        supplierBloc?.add(
+          RecordCreditPurchaseEvent(
+            supplierId: resolvedSupplier.id,
+            creditAdded: creditAdded,
+            purchaseNumber: nextNum,
+          ),
+        );
+      }
+    }
+
     if (context.canPop()) {
       context.pop();
     }
@@ -243,11 +463,42 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
 
   @override
   Widget build(BuildContext context) {
-    final recentSuppliers = AppSettingsService.instance.recentPurchaseSuppliers;
+    final allSuppliers = _watchSuppliers(context);
+    final recentNames = AppSettingsService.instance.recentPurchaseSuppliers;
     final totalUnits =
         _entries.fold<int>(0, (sum, entry) => sum + entry.receivedQty);
-    final totalCost =
-        _entries.fold<double>(0.0, (sum, entry) => sum + entry.lineCost);
+    final billTotal = _effectiveBillTotal;
+
+    // Auto-link selected supplier if typed name matches a known supplier
+    Supplier? activeSupplier = _selectedSupplier;
+    if (activeSupplier != null) {
+      activeSupplier = allSuppliers
+              .where((s) => s.id == activeSupplier!.id)
+              .firstOrNull ??
+          activeSupplier;
+    } else if (_supplierQuery.isNotEmpty) {
+      activeSupplier = _resolveExistingSupplierByName(_supplierQuery, allSuppliers);
+    }
+
+    final matchingSuppliers = _supplierQuery.isEmpty
+        ? const <Supplier>[]
+        : allSuppliers
+            .where((s) =>
+                s.name.toLowerCase().contains(_supplierQuery.toLowerCase()) ||
+                s.phone.toLowerCase().contains(_supplierQuery.toLowerCase()))
+            .take(4)
+            .toList();
+
+    // Quick supplier chips combine known suppliers + remembered recent names
+    final chipNames = <String>[
+      ...recentNames,
+      ...allSuppliers.map((s) => s.name),
+    ].fold<List<String>>([], (acc, name) {
+      if (!acc.any((e) => e.toLowerCase() == name.toLowerCase())) {
+        acc.add(name);
+      }
+      return acc;
+    }).take(6).toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -280,55 +531,156 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
 
             return Column(
               children: [
-                // Supplier quick field + recent supplier chips
+                // Supplier quick field + matches + recent supplier chips
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      TextField(
-                        controller: _supplierController,
-                        textCapitalization: TextCapitalization.words,
-                        decoration: InputDecoration(
-                          hintText: 'Supplier Name (Optional)',
-                          prefixIcon: Icon(Icons.local_shipping_outlined,
-                              size: 20, color: Colors.grey[600]),
-                          suffixIcon: _supplierController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () {
-                                    setState(() => _supplierController.clear());
-                                  },
-                                )
-                              : null,
-                          isDense: true,
-                        ),
-                        onChanged: (_) => setState(() {}),
-                      ),
-                      if (recentSuppliers.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
+                      if (_selectedSupplier != null && activeSupplier != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppTheme.borderColor),
+                          ),
                           child: Row(
-                            children: recentSuppliers
-                                .map(
-                                  (sup) => Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: ActionChip(
-                                      label: Text(
-                                        sup,
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                      visualDensity: VisualDensity.compact,
-                                      onPressed: () => setState(() {
-                                        _supplierController.text = sup;
-                                      }),
+                            children: [
+                              const Icon(Icons.local_shipping_outlined,
+                                  size: 20, color: AppTheme.primaryColor),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      activeSupplier.name,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                          fontSize: 14),
                                     ),
-                                  ),
-                                )
-                                .toList(),
+                                    Text(
+                                      activeSupplier.balance > 0
+                                          ? 'Existing Balance: ${AppSettingsService.instance.format(activeSupplier.balance)}'
+                                          : 'No balance owed',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: activeSupplier.balance > 0
+                                            ? AppTheme.warningColor
+                                            : AppTheme.mutedText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _selectedSupplier = null;
+                                    _supplierController.clear();
+                                  });
+                                },
+                                child: const Text('Change'),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        TextField(
+                          controller: _supplierController,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: InputDecoration(
+                            hintText: _paymentMethod == 'Credit'
+                                ? 'Supplier Name (Required for Credit)'
+                                : 'Supplier Name (Optional)',
+                            prefixIcon: Icon(Icons.local_shipping_outlined,
+                                size: 20, color: Colors.grey[600]),
+                            suffixIcon: _supplierController.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 18),
+                                    onPressed: () {
+                                      setState(() {
+                                        _selectedSupplier = null;
+                                        _supplierController.clear();
+                                      });
+                                    },
+                                  )
+                                : null,
+                            isDense: true,
                           ),
                         ),
+                        if (matchingSuppliers.isNotEmpty &&
+                            activeSupplier == null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Material(
+                              color: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                side:
+                                    const BorderSide(color: AppTheme.borderColor),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: matchingSuppliers.map((sup) {
+                                  return ListTile(
+                                    dense: true,
+                                    leading: const Icon(
+                                        Icons.local_shipping_outlined,
+                                        size: 18),
+                                    title: Text(sup.name,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600)),
+                                    trailing: sup.balance > 0
+                                        ? Text(
+                                            'Due: ${AppSettingsService.instance.format(sup.balance)}',
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: AppTheme.warningColor,
+                                            ),
+                                          )
+                                        : null,
+                                    onTap: () => _selectSupplier(sup),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          ),
+                        if (chipNames.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: chipNames.map((supName) {
+                                final matched = _resolveExistingSupplierByName(
+                                    supName, allSuppliers);
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: ActionChip(
+                                    label: Text(
+                                      supName,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    onPressed: () {
+                                      if (matched != null) {
+                                        _selectSupplier(matched);
+                                      } else {
+                                        setState(() {
+                                          _supplierController.text = supName;
+                                        });
+                                      }
+                                    },
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ],
                       ],
                     ],
                   ),
@@ -419,7 +771,7 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
                               ),
                               trailing: const Icon(Icons.add_circle,
                                   color: AppTheme.primaryColor),
-                              onTap: () => _addExistingProduct(p),
+                              onTap: () => _promptAndAddProduct(p),
                             ),
                           ListTile(
                             dense: true,
@@ -451,17 +803,20 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
                     ),
                   ),
 
-                // Purchase bill items list
+                // Purchase bill items + Payment section
                 Expanded(
                   child: _entries.isEmpty
                       ? _buildEmptyBillHint(context, catalog)
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 100),
-                          itemCount: _entries.length,
-                          separatorBuilder: (context, index) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (context, index) =>
-                              _buildEntryCard(_entries[index], index),
+                      : ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                          children: [
+                            for (int i = 0; i < _entries.length; i++) ...[
+                              if (i > 0) const SizedBox(height: 10),
+                              _buildEntryCard(_entries[i], i),
+                            ],
+                            const SizedBox(height: 14),
+                            _buildPaymentCard(activeSupplier, billTotal),
+                          ],
                         ),
                 ),
               ],
@@ -492,13 +847,15 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
                             color: AppTheme.primaryColor,
                           ),
                         ),
-                        if (totalCost > 0)
+                        if (billTotal > 0)
                           Text(
-                            'Bill Cost: ${AppSettingsService.instance.format(totalCost)}',
+                            '$_paymentMethod • ${AppSettingsService.instance.format(billTotal)}',
                             style: TextStyle(
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w700,
                               fontSize: 13,
-                              color: Colors.grey[700],
+                              color: _paymentMethod == 'Credit'
+                                  ? AppTheme.warningColor
+                                  : Colors.grey[700],
                             ),
                           ),
                       ],
@@ -514,6 +871,190 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildPaymentCard(Supplier? activeSupplier, double billTotal) {
+    final decimals = AppSettingsService.instance.currentCurrency.decimals;
+    final existingBalance = activeSupplier?.balance ?? 0.0;
+    final paidNow = _paymentMethod == 'Credit'
+        ? _amountPaidNow.clamp(0.0, billTotal)
+        : billTotal;
+    final remainingBalance =
+        (existingBalance + billTotal - paidNow).clamp(0.0, double.infinity);
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Payment Method',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () =>
+                    setState(() => _showOptionalNote = !_showOptionalNote),
+                child: Text(
+                  _showOptionalNote ? 'Hide Bill #' : '+ Bill #',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: ['Cash', 'Card', 'UPI', 'Credit'].map((method) {
+              final selected = _paymentMethod == method;
+              final isCredit = method == 'Credit';
+              return ChoiceChip(
+                label: Text(method),
+                selected: selected,
+                showCheckmark: false,
+                selectedColor: isCredit
+                    ? const Color(0xFFD97706)
+                    : AppTheme.primaryColor,
+                labelStyle: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                  color: selected ? Colors.white : AppTheme.inkColor,
+                ),
+                onSelected: (_) => setState(() => _paymentMethod = method),
+              );
+            }).toList(),
+          ),
+          if (_showOptionalNote) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _invoiceController,
+              decoration: const InputDecoration(
+                labelText: 'Supplier Bill / Invoice # (Optional)',
+                hintText: 'e.g. INV-402',
+                isDense: true,
+              ),
+            ),
+          ],
+          if (_computedItemsCost == 0 || _manualBillTotalController.text.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _manualBillTotalController,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'Total Bill Amount',
+                hintText: 'Enter bill total if item costs not set',
+                prefixText: '${AppSettingsService.instance.currencySymbol} ',
+                isDense: true,
+              ),
+            ),
+          ],
+          if (_paymentMethod == 'Credit') ...[
+            const SizedBox(height: 12),
+            const Divider(color: AppTheme.borderColor, height: 1),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Existing Balance',
+                    style:
+                        TextStyle(fontSize: 13, color: AppTheme.mutedText)),
+                Text(
+                  AppSettingsService.instance.format(existingBalance),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('New Purchase Bill',
+                    style:
+                        TextStyle(fontSize: 13, color: AppTheme.mutedText)),
+                Text(
+                  AppSettingsService.instance.format(billTotal),
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _amountPaidController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Amount Paid Now',
+                      hintText: '0.00',
+                      prefixText:
+                          '${AppSettingsService.instance.currencySymbol} ',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  label: const Text('Full'),
+                  onPressed: () {
+                    setState(() {
+                      _amountPaidController.text =
+                          billTotal.toStringAsFixed(decimals);
+                    });
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppTheme.backgroundColor,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppTheme.borderColor),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Remaining Balance',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    AppSettingsService.instance.format(remainingBalance),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 16,
+                      color: AppTheme.warningColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -631,7 +1172,6 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
           const SizedBox(height: 10),
           Row(
             children: [
-              // Price summary chip (tap to adjust cost / sell price)
               InkWell(
                 onTap: () => _editEntryDetails(entry),
                 borderRadius: BorderRadius.circular(8),
@@ -655,7 +1195,6 @@ class _ReceiveStockPageState extends State<ReceiveStockPage> {
                 ),
               ),
               const Spacer(),
-              // Quick +5 / +10 / +25 steppers + - / qty / +
               Container(
                 decoration: BoxDecoration(
                   color: Colors.grey[100],
@@ -1076,21 +1615,226 @@ class _EditReceiveEntryDialogState extends State<_EditReceiveEntryDialog> {
           onPressed: () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
-        ElevatedButton(
-          onPressed: () {
-            if (!_formKey.currentState!.validate()) return;
-            final costText = _costCtrl.text.trim();
-            Navigator.pop(
-              context,
-              _EditedEntryValues(
-                receivedQty: int.parse(_qtyCtrl.text.trim()),
-                purchasePrice:
-                    costText.isEmpty ? null : double.tryParse(costText),
-                sellingPrice: double.parse(_sellCtrl.text.trim()),
+            ElevatedButton(
+              onPressed: () {
+                if (!_formKey.currentState!.validate()) return;
+                final costText = _costCtrl.text.trim();
+                Navigator.pop(
+                  context,
+                  _EditedEntryValues(
+                    receivedQty: int.parse(_qtyCtrl.text.trim()),
+                    purchasePrice:
+                        costText.isEmpty ? null : double.tryParse(costText),
+                    sellingPrice: double.parse(_sellCtrl.text.trim()),
+                  ),
+                );
+              },
+              child: const Text('Apply'),
+            ),
+          ],
+        );
+  }
+}
+
+class _QuantityAdderDialog extends StatefulWidget {
+  final Product product;
+  final int alreadyInBillQty;
+
+  const _QuantityAdderDialog({
+    required this.product,
+    this.alreadyInBillQty = 0,
+  });
+
+  @override
+  State<_QuantityAdderDialog> createState() => _QuantityAdderDialogState();
+}
+
+class _QuantityAdderDialogState extends State<_QuantityAdderDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _qtyController;
+  int _qty = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _qtyController = TextEditingController(text: '1')
+      ..selection = const TextSelection(baseOffset: 0, extentOffset: 1);
+  }
+
+  @override
+  void dispose() {
+    _qtyController.dispose();
+    super.dispose();
+  }
+
+  void _setQty(int next) {
+    final safe = next < 1 ? 1 : next;
+    setState(() {
+      _qty = safe;
+      _qtyController.text = '$safe';
+      _qtyController.selection = TextSelection.collapsed(
+        offset: _qtyController.text.length,
+      );
+    });
+  }
+
+  void _submit() {
+    if (!_formKey.currentState!.validate()) return;
+    final parsed = int.tryParse(_qtyController.text.trim()) ?? 0;
+    if (parsed > 0) {
+      Navigator.pop(context, parsed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final nextStock = widget.product.stock + widget.alreadyInBillQty + _qty;
+
+    return AlertDialog(
+      title: Text(
+        widget.product.name,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+      ),
+      content: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Current stock: ${widget.product.stock}',
+                    style: TextStyle(fontSize: 12.5, color: Colors.grey[600]),
+                  ),
+                  if (widget.alreadyInBillQty > 0)
+                    Text(
+                      '• In bill: +${widget.alreadyInBillQty}',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.primaryColor,
+                      ),
+                    ),
+                ],
               ),
-            );
-          },
-          child: const Text('Apply'),
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFECFDF5),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'New Stock: ${widget.product.stock} → $nextStock',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF059669),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              const InputLabel(text: 'Quantity to Add'),
+              Row(
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      color: AppTheme.softFill,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.remove),
+                      onPressed: _qty <= 1 ? null : () => _setQty(_qty - 1),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _qtyController,
+                      autofocus: true,
+                      textAlign: TextAlign.center,
+                      keyboardType: TextInputType.number,
+                      textInputAction: TextInputAction.done,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      onChanged: (val) {
+                        final parsed = int.tryParse(val.trim());
+                        if (parsed != null && parsed > 0) {
+                          setState(() => _qty = parsed);
+                        }
+                      },
+                      onFieldSubmitted: (_) => _submit(),
+                      validator: (val) {
+                        final parsed = int.tryParse((val ?? '').trim());
+                        if (parsed == null || parsed <= 0) {
+                          return 'Min 1';
+                        }
+                        return null;
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: AppTheme.softFill,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: IconButton(
+                      icon: const Icon(Icons.add),
+                      onPressed: () => _setQty(_qty + 1),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in [1, 5, 10, 12, 24, 50])
+                    ChoiceChip(
+                      label: Text('$preset'),
+                      selected: _qty == preset,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      selectedColor: AppTheme.primaryColor,
+                      labelStyle: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color:
+                            _qty == preset ? Colors.white : AppTheme.inkColor,
+                      ),
+                      onSelected: (_) => _setQty(preset),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton.icon(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppTheme.primaryColor,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: _submit,
+          icon: const Icon(Icons.add_circle_outline, size: 18),
+          label: Text('Add (+$_qty)'),
         ),
       ],
     );

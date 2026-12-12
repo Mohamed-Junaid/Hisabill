@@ -2,6 +2,12 @@ import 'package:get_it/get_it.dart';
 import '../../features/customer/data/repositories/customer_repository_impl.dart';
 import '../../features/customer/domain/repositories/customer_repository.dart';
 import '../../features/customer/presentation/bloc/customer_bloc.dart';
+import '../../features/purchase/data/repositories/purchase_repository_impl.dart';
+import '../../features/purchase/domain/repositories/purchase_repository.dart';
+import '../../features/purchase/presentation/bloc/purchase_bloc.dart';
+import '../../features/supplier/data/repositories/supplier_repository_impl.dart';
+import '../../features/supplier/domain/repositories/supplier_repository.dart';
+import '../../features/supplier/presentation/bloc/supplier_bloc.dart';
 import '../../features/product/data/repositories/product_repository_impl.dart';
 import '../../features/product/domain/repositories/product_repository.dart';
 import '../../features/product/domain/usecases/product_usecases.dart';
@@ -62,6 +68,18 @@ Future<void> init() async {
     ),
   );
 
+  sl.registerFactory(
+    () => SupplierBloc(
+      repository: sl(),
+    ),
+  );
+
+  sl.registerFactory(
+    () => PurchaseBloc(
+      repository: sl(),
+    ),
+  );
+
   // Use cases
   sl.registerLazySingleton(() => GetProductsUseCase(sl()));
   sl.registerLazySingleton(() => AddProductUseCase(sl()));
@@ -102,5 +120,13 @@ Future<void> init() async {
   // Features - Customers & Credit
   sl.registerLazySingleton<CustomerRepository>(
     () => CustomerRepositoryImpl(),
+  );
+
+  // Features - Suppliers & Purchases
+  sl.registerLazySingleton<SupplierRepository>(
+    () => SupplierRepositoryImpl(),
+  );
+  sl.registerLazySingleton<PurchaseRepository>(
+    () => PurchaseRepositoryImpl(),
   );
 }

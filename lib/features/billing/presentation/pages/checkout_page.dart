@@ -14,9 +14,11 @@ import '../../../sales/domain/entities/sale_order.dart';
 import '../../../sales/presentation/bloc/sales_bloc.dart';
 import '../../../settings/presentation/bloc/printer_bloc.dart';
 import '../../../settings/presentation/bloc/printer_state.dart';
+import '../../../shop/domain/entities/shop.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
 import '../bloc/billing_bloc.dart';
 import '../widgets/bill_discount_control.dart';
+import '../widgets/e_invoice_sheet.dart';
 
 class CheckoutPage extends StatefulWidget {
   const CheckoutPage({super.key});
@@ -28,6 +30,7 @@ class CheckoutPage extends StatefulWidget {
 class _CheckoutPageState extends State<CheckoutPage> {
   late String _paymentMethod;
   late bool _shouldPrint;
+  late bool _shouldShowEBill;
   final TextEditingController _cardRefController = TextEditingController();
   final TextEditingController _cashTenderedController = TextEditingController();
   final TextEditingController _customerSearchController =
@@ -46,6 +49,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
     super.initState();
     _paymentMethod = AppSettingsService.instance.lastPaymentMethod;
     _shouldPrint = AppSettingsService.instance.autoPrintReceipt;
+    _shouldShowEBill = AppSettingsService.instance.autoShowEBill;
     _customerSearchController.addListener(() {
       setState(() {
         _customerQuery = _customerSearchController.text.trim();
@@ -116,12 +120,13 @@ class _CheckoutPageState extends State<CheckoutPage> {
   }) async {
     if (billingState.cartItems.isEmpty) return;
 
-    final subtotal = billingState.netSubtotal;
-    final isVat = AppSettingsService.instance.isVatEnabled;
-    final vatRate = isVat ? AppSettingsService.instance.vatRate : 0.0;
-    final vatAmount =
-        isVat ? AppSettingsService.instance.calculateVat(subtotal) : 0.0;
-    final grandTotal = subtotal + vatAmount;
+    final rawSubtotal = billingState.netSubtotal;
+    final settings = AppSettingsService.instance;
+    final isVat = settings.isVatEnabled;
+    final vatRate = isVat ? settings.vatRate : 0.0;
+    final vatAmount = isVat ? settings.calculateVat(rawSubtotal) : 0.0;
+    final subtotal = isVat ? settings.calculateNetSubtotal(rawSubtotal) : rawSubtotal;
+    final grandTotal = settings.calculateGrandTotal(rawSubtotal);
 
     final isCredit = _paymentMethod == 'Credit';
     if (isCredit && _selectedCustomer == null) {
@@ -176,6 +181,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
 
     await AppSettingsService.instance.setLastPaymentMethod(_paymentMethod);
     await AppSettingsService.instance.setAutoPrintReceipt(_shouldPrint);
+    await AppSettingsService.instance.setAutoShowEBill(_shouldShowEBill);
 
     if (!context.mounted) return;
 
@@ -220,6 +226,16 @@ class _CheckoutPageState extends State<CheckoutPage> {
         : 'Order #$nextNumber saved ($formattedTotal • $_paymentMethod)';
 
     if (context.mounted) {
+      if (_shouldShowEBill) {
+        final activeShop =
+            shopState is ShopLoaded ? shopState.shop : const Shop(name: 'Hisabill');
+        await EInvoiceSheet.show(
+          context,
+          order: saleOrder,
+          shop: activeShop,
+        );
+      }
+      if (!context.mounted) return;
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(
@@ -302,6 +318,38 @@ class _CheckoutPageState extends State<CheckoutPage> {
                                   ],
                                 ),
                               ),
+                              Tooltip(
+                                message: _shouldShowEBill
+                                    ? 'E-Bill / E-Invoice ON'
+                                    : 'E-Bill / E-Invoice OFF',
+                                child: InkWell(
+                                  onTap: () => setState(
+                                      () => _shouldShowEBill = !_shouldShowEBill),
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: Container(
+                                    padding: const EdgeInsets.all(9),
+                                    decoration: BoxDecoration(
+                                      color: _shouldShowEBill
+                                          ? AppTheme.primaryColor
+                                          : Colors.white,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: _shouldShowEBill
+                                            ? AppTheme.primaryColor
+                                            : AppTheme.borderColor,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.qr_code_2_rounded,
+                                      size: 20,
+                                      color: _shouldShowEBill
+                                          ? Colors.white
+                                          : AppTheme.mutedText,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               BlocBuilder<PrinterBloc, PrinterState>(
                                 builder: (context, printerState) {
                                   return Tooltip(
@@ -391,16 +439,45 @@ class _CheckoutPageState extends State<CheckoutPage> {
                                             ),
                                           ),
                                           const SizedBox(width: 6),
-                                          Text(
-                                            '$totalItems item${totalItems == 1 ? '' : 's'}${billingState.effectiveDiscount > 0 ? ' • Discount -${AppSettingsService.instance.format(billingState.effectiveDiscount)}' : ''}',
-                                            style: const TextStyle(
-                                              fontSize: 12,
-                                              color: Color(0xFFD4D4D8),
-                                              fontWeight: FontWeight.w500,
+                                          Flexible(
+                                            child: Text(
+                                              '$totalItems item${totalItems == 1 ? '' : 's'}${billingState.effectiveDiscount > 0 ? ' • Discount -${AppSettingsService.instance.format(billingState.effectiveDiscount)}' : ''}',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Color(0xFFD4D4D8),
+                                                fontWeight: FontWeight.w500,
+                                              ),
                                             ),
                                           ),
                                         ],
                                       ),
+                                      if (AppSettingsService.instance.isTaxEnabled &&
+                                          AppSettingsService.instance
+                                                  .calculateVat(billingState.netSubtotal) >
+                                              0) ...[
+                                        const SizedBox(height: 6),
+                                        Builder(
+                                          builder: (context) {
+                                            final s = AppSettingsService.instance;
+                                            final net = s.calculateNetSubtotal(
+                                                billingState.netSubtotal);
+                                            final vat = s.calculateVat(
+                                                billingState.netSubtotal);
+                                            final rateStr = s.vatRate
+                                                .toStringAsFixed(
+                                                    s.vatRate % 1 == 0 ? 0 : 1);
+                                            return Text(
+                                              'Subtotal ${s.format(net)} + ${s.taxName} ($rateStr%${s.isTaxInclusive ? ' incl.' : ''}) ${s.format(vat)}',
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: Color(0xFFA1A1AA),
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),

@@ -6,10 +6,15 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/services/app_settings_service.dart';
+import '../../../../core/utils/e_invoice_helper.dart';
 import '../../../../core/utils/printer_helper.dart';
 import '../../../../core/widgets/responsive_center.dart';
+import '../../../billing/presentation/widgets/e_invoice_sheet.dart';
 import '../../../customer/presentation/bloc/customer_bloc.dart';
 import '../../../product/presentation/bloc/product_bloc.dart';
+import '../../../purchase/presentation/bloc/purchase_bloc.dart';
+import '../../../purchase/presentation/pages/purchase_history_page.dart';
+import '../../../shop/domain/entities/shop.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
 import '../../domain/entities/sale_order.dart';
 import '../bloc/sales_bloc.dart';
@@ -24,6 +29,7 @@ class SalesHistoryPage extends StatefulWidget {
 class _SalesHistoryPageState extends State<SalesHistoryPage> {
   String _selectedFilter = 'Today'; // 'Today', 'This Week', 'This Month', 'All Time'
   bool _creditOnly = false;
+  int _sectionIndex = 0; // 0 = Sales, 1 = Purchases
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
 
@@ -31,6 +37,13 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   void initState() {
     super.initState();
     context.read<SalesBloc>().add(LoadSalesEvent());
+    AppSettingsService.instance.openPurchasesInTransactionsNotifier
+        .addListener(_onExternalSectionChange);
+    if (AppSettingsService.instance.openPurchasesInTransactionsNotifier.value) {
+      _sectionIndex = 1;
+      AppSettingsService.instance.openPurchasesInTransactionsNotifier.value =
+          false;
+    }
     _searchController.addListener(() {
       setState(() {
         _searchQuery = _searchController.text.trim().toLowerCase();
@@ -40,8 +53,29 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
 
   @override
   void dispose() {
+    AppSettingsService.instance.openPurchasesInTransactionsNotifier
+        .removeListener(_onExternalSectionChange);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onExternalSectionChange() {
+    if (AppSettingsService.instance.openPurchasesInTransactionsNotifier.value) {
+      setState(() {
+        _sectionIndex = 1;
+      });
+      AppSettingsService.instance.openPurchasesInTransactionsNotifier.value =
+          false;
+    }
+  }
+
+  bool _hasPurchaseBloc(BuildContext context) {
+    try {
+      context.read<PurchaseBloc>();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   List<SaleOrder> _filterOrders(List<SaleOrder> allOrders) {
@@ -112,30 +146,63 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
             : null,
       ),
       body: ResponsiveCenter(
-        child: ValueListenableBuilder<AppCurrency>(
-        valueListenable: AppSettingsService.instance.currencyNotifier,
-        builder: (context, _, child) => BlocConsumer<SalesBloc, SalesState>(
-        listener: (context, state) {
-          if (state.message != null && state.status == SalesStatus.success) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                  content: Text(state.message!),
-                  backgroundColor: Colors.green),
-            );
-          }
-        },
-        builder: (context, state) {
-          if (state.status == SalesStatus.loading && state.orders.isEmpty) {
-            return const Center(child: CircularProgressIndicator());
-          }
+        child: Column(
+          children: [
+            if (_hasPurchaseBloc(context))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                child: SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment<int>(
+                      value: 0,
+                      icon: Icon(Icons.receipt_long_outlined, size: 17),
+                      label: Text('Sales'),
+                    ),
+                    ButtonSegment<int>(
+                      value: 1,
+                      icon: Icon(Icons.local_shipping_outlined, size: 17),
+                      label: Text('Purchases'),
+                    ),
+                  ],
+                  selected: {_sectionIndex},
+                  onSelectionChanged: (selected) {
+                    setState(() => _sectionIndex = selected.first);
+                  },
+                ),
+              ),
+            Expanded(
+              child: _sectionIndex == 1 && _hasPurchaseBloc(context)
+                  ? const PurchaseHistoryBody()
+                  : ValueListenableBuilder<AppCurrency>(
+                      valueListenable:
+                          AppSettingsService.instance.currencyNotifier,
+                      builder: (context, _, child) =>
+                          BlocConsumer<SalesBloc, SalesState>(
+                        listener: (context, state) {
+                          if (state.message != null &&
+                              state.status == SalesStatus.success) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                  content: Text(state.message!),
+                                  backgroundColor: Colors.green),
+                            );
+                          }
+                        },
+                        builder: (context, state) {
+                          if (state.status == SalesStatus.loading &&
+                              state.orders.isEmpty) {
+                            return const Center(
+                                child: CircularProgressIndicator());
+                          }
 
-          final filteredOrders = _filterOrders(state.orders);
-          final totalSales = filteredOrders
-              .where((o) => o.status == 'completed')
-              .fold<double>(0.0, (sum, o) => sum + o.totalAmount);
+                          final filteredOrders = _filterOrders(state.orders);
+                          final totalSales = filteredOrders
+                              .where((o) => o.status == 'completed')
+                              .fold<double>(
+                                  0.0, (sum, o) => sum + o.totalAmount);
 
-          return Column(
-            children: [
+                          return Column(
+                            children: [
               // Search & Filter Section
               Padding(
                 padding:
@@ -297,6 +364,9 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
         },
       ),
       ),
+      ),
+          ],
+        ),
       ),
     );
   }
@@ -650,6 +720,28 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
                   const SizedBox(height: 24),
 
                   // Actions
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.primaryColor,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      icon: const Icon(Icons.qr_code_2_rounded),
+                      label: const Text('View E-Invoice / E-Bill'),
+                      onPressed: () {
+                        final shop = _currentShop(context);
+                        Navigator.pop(bottomSheetCtx);
+                        EInvoiceSheet.show(
+                          context,
+                          order: order,
+                          shop: shop,
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
@@ -664,7 +756,7 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
                         child: OutlinedButton.icon(
                           icon: const Icon(Icons.share),
                           label: const Text('Share'),
-                          onPressed: () => _shareReceipt(order),
+                          onPressed: () => _shareReceipt(context, order),
                         ),
                       ),
                     ],
@@ -695,6 +787,16 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
   );
 }
 
+  Shop _currentShop(BuildContext context) {
+    try {
+      final shopState = context.read<ShopBloc>().state;
+      if (shopState is ShopLoaded) {
+        return shopState.shop;
+      }
+    } catch (_) {}
+    return const Shop(name: 'Hisabill');
+  }
+
   void _reprintOrder(BuildContext context, SaleOrder order) async {
     final printer = PrinterHelper();
     if (!printer.isConnected) {
@@ -708,20 +810,14 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
       return;
     }
 
-    final shopState = context.read<ShopBloc>().state;
-    String shopName = 'Hisabill';
-    String address1 = '';
-    String address2 = '';
-    String phone = '';
-    String footer = 'Thank you, Visit again!';
-
-    if (shopState is ShopLoaded) {
-      shopName = shopState.shop.name;
-      address1 = shopState.shop.addressLine1;
-      address2 = shopState.shop.addressLine2;
-      phone = shopState.shop.phoneNumber;
-      footer = shopState.shop.footerText;
-    }
+    final shop = _currentShop(context);
+    final shopName = shop.name.trim().isEmpty ? 'Hisabill' : shop.name.trim();
+    final address1 = shop.addressLine1;
+    final address2 = shop.addressLine2;
+    final phone = shop.phoneNumber;
+    final footer = shop.footerText.trim().isEmpty
+        ? 'Thank you, Visit again!'
+        : shop.footerText.trim();
 
     try {
       final items = order.items
@@ -745,6 +841,8 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
         vatRate: order.vatRate,
         taxName: order.taxName,
         currencySymbol: AppSettingsService.instance.currencySymbol,
+        trn: shop.trn,
+        paymentMethod: order.paymentMethod,
         footer: footer,
       );
 
@@ -765,26 +863,13 @@ class _SalesHistoryPageState extends State<SalesHistoryPage> {
     }
   }
 
-  void _shareReceipt(SaleOrder order) async {
-    final buffer = StringBuffer();
-    buffer.writeln('=== RECEIPT: #${order.orderNumber} ===');
-    buffer.writeln('Date: ${DateFormat('dd-MM-yyyy hh:mm a').format(order.createdAt.toLocal())}');
-    buffer.writeln('Payment: ${order.paymentMethod}');
-    buffer.writeln('--------------------------------');
-    for (final item in order.items) {
-      buffer.writeln('${item.quantity}x ${item.productName}  ${AppSettingsService.instance.format(item.total)}');
-    }
-    buffer.writeln('--------------------------------');
-    if (order.vatAmount != null && order.vatAmount! > 0) {
-      buffer.writeln('Subtotal: ${AppSettingsService.instance.format(order.subtotal ?? (order.totalAmount - order.vatAmount!))}');
-      buffer.writeln('${order.taxName ?? "Tax"} (${order.vatRate?.toStringAsFixed(0) ?? "5"}%): ${AppSettingsService.instance.format(order.vatAmount!)}');
-    }
-    buffer.writeln('TOTAL: ${AppSettingsService.instance.format(order.totalAmount)}');
-    buffer.writeln('Thank you for shopping with us!');
+  void _shareReceipt(BuildContext context, SaleOrder order) async {
+    final shop = _currentShop(context);
+    final text = buildEInvoiceText(order: order, shop: shop);
 
     await SharePlus.instance.share(
       ShareParams(
-        text: buffer.toString(),
+        text: text,
       ),
     );
   }

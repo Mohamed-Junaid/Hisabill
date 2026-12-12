@@ -13,7 +13,10 @@ import '../../../../core/services/app_settings_service.dart';
 import '../../../../core/services/code_push_service.dart';
 import '../../../customer/presentation/bloc/customer_bloc.dart';
 import '../../../product/presentation/bloc/product_bloc.dart';
+import '../../../product/presentation/widgets/import_products_sheet.dart';
+import '../../../purchase/presentation/bloc/purchase_bloc.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
+import '../../../supplier/presentation/bloc/supplier_bloc.dart';
 import '../bloc/printer_bloc.dart';
 import '../bloc/printer_event.dart';
 import '../bloc/printer_state.dart';
@@ -26,6 +29,15 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  bool _hasBloc<T>(BuildContext context) {
+    try {
+      context.read<T>();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -35,55 +47,22 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void _handleImport(BuildContext context) async {
     try {
-      final products = await CsvService.instance.pickAndParseCsv();
-      if (products != null) {
-        if (products.isEmpty) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('No valid products found in CSV file.'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
-          return;
-        }
+      final spreadsheet = await CsvService.instance.pickSpreadsheet();
+      if (spreadsheet == null || !context.mounted) return;
 
-        if (context.mounted) {
-          final confirm = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Confirm Bulk Import'),
-              content: Text(
-                  'Found ${products.length} product(s) in CSV.\n\nImport them into your inventory? Existing barcodes will be updated.'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.primaryColor,
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Import'),
-                ),
-              ],
-            ),
-          );
+      final products = await ImportProductsSheet.show(
+        context,
+        spreadsheet: spreadsheet,
+      );
+      if (products == null || products.isEmpty || !context.mounted) return;
 
-          if (confirm == true && context.mounted) {
-            context.read<ProductBloc>().add(ImportProducts(products));
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Importing ${products.length} products...'),
-                backgroundColor: Colors.green,
-              ),
-            );
-          }
-        }
-      }
+      context.read<ProductBloc>().add(ImportProducts(products));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Importing ${products.length} products...'),
+          backgroundColor: Colors.green,
+        ),
+      );
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -225,93 +204,123 @@ class _SettingsPageState extends State<SettingsPage> {
         AppSettingsService.instance.taxRate % 1 == 0 ? 0 : 1,
       ),
     );
+    String selectedTaxName = AppSettingsService.instance.taxName;
+    const taxLabels = ['VAT', 'GST', 'Sales Tax', 'Tax'];
 
     showDialog(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.percent_rounded, color: AppTheme.primaryColor),
-            SizedBox(width: 8),
-            Text('Set Tax Rate'),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Enter the standard tax percentage (GST, VAT, or Sales Tax) applied during checkout:',
-              style: TextStyle(fontSize: 13, color: Colors.grey),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: controller,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: 'Tax Percentage (%)',
-                hintText: 'e.g. 18.0, 5.0, or 15.0',
-                suffixText: '%',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            const Text(
-              'Quick Presets:',
-              style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.grey),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.percent_rounded, color: AppTheme.primaryColor),
+              SizedBox(width: 8),
+              Text('VAT / Tax Setup'),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _buildRateChip(controller, 5.0, '5% (UAE / GST)'),
-                _buildRateChip(controller, 10.0, '10% (BHD)'),
-                _buildRateChip(controller, 12.0, '12% (GST)'),
-                _buildRateChip(controller, 15.0, '15% (Saudi)'),
-                _buildRateChip(controller, 18.0, '18% (GST Std)'),
-                _buildRateChip(controller, 0.0, '0% (Tax-Free)'),
+                const Text(
+                  'Tax Label:',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: taxLabels.map((lbl) {
+                    final selected = selectedTaxName == lbl;
+                    return ChoiceChip(
+                      label: Text(lbl, style: const TextStyle(fontSize: 12)),
+                      selected: selected,
+                      showCheckmark: false,
+                      selectedColor: AppTheme.primaryColor,
+                      labelStyle: TextStyle(
+                        color: selected ? Colors.white : AppTheme.inkColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      onSelected: (_) =>
+                          setDialogState(() => selectedTaxName = lbl),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: controller,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    labelText: '$selectedTaxName Percentage (%)',
+                    hintText: 'e.g. 5.0, 15.0, or 18.0',
+                    suffixText: '%',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Quick Presets:',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _buildRateChip(controller, 5.0, '5% (UAE / Oman)'),
+                    _buildRateChip(controller, 10.0, '10% (BHD)'),
+                    _buildRateChip(controller, 12.0, '12% (GST)'),
+                    _buildRateChip(controller, 15.0, '15% (Saudi VAT)'),
+                    _buildRateChip(controller, 18.0, '18% (GST Std)'),
+                    _buildRateChip(controller, 0.0, '0% (Tax-Free)'),
+                  ],
+                ),
               ],
             ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogCtx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.primaryColor,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final val = double.tryParse(controller.text.trim());
+                if (val != null && val >= 0) {
+                  await AppSettingsService.instance.setTaxName(selectedTaxName);
+                  await AppSettingsService.instance.setVatRate(val);
+                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                  if (!context.mounted) return;
+                  setState(() {});
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                          '$selectedTaxName updated to ${val.toStringAsFixed(val % 1 == 0 ? 0 : 1)}%'),
+                      backgroundColor: Colors.green,
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Save'),
+            ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogCtx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primaryColor,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              final val = double.tryParse(controller.text.trim());
-              if (val != null && val >= 0) {
-                await AppSettingsService.instance.setVatRate(val);
-                if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-                if (!context.mounted) return;
-                setState(() {});
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content:
-                        Text('Tax rate updated to ${val.toStringAsFixed(val % 1 == 0 ? 0 : 1)}%'),
-                    backgroundColor: Colors.green,
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
-            child: const Text('Save Rate'),
-          ),
-        ],
       ),
     );
   }
@@ -530,6 +539,37 @@ class _SettingsPageState extends State<SettingsPage> {
                     );
                   },
                 ),
+                if (_hasBloc<SupplierBloc>(context)) ...[
+                  _buildDivider(),
+                  BlocBuilder<SupplierBloc, SupplierState>(
+                    builder: (context, supState) {
+                      final due = supState.totalOutstanding;
+                      return _buildListItem(
+                        icon: Icons.local_shipping_outlined,
+                        title: 'Suppliers & Credit',
+                        subtitle: due > 0
+                            ? '${supState.suppliersWithBalanceCount} due • ${AppSettingsService.instance.format(due)} to pay'
+                            : 'Manage supplier balances & payments',
+                        onTap: () => context.push('/suppliers'),
+                      );
+                    },
+                  ),
+                ],
+                if (_hasBloc<PurchaseBloc>(context)) ...[
+                  _buildDivider(),
+                  BlocBuilder<PurchaseBloc, PurchaseState>(
+                    builder: (context, purState) {
+                      return _buildListItem(
+                        icon: Icons.inventory_2_outlined,
+                        title: 'Purchase Bills',
+                        subtitle: purState.purchases.isNotEmpty
+                            ? '${purState.purchases.length} recorded purchase bill(s)'
+                            : 'Record & view supplier purchase bills',
+                        onTap: () => context.push('/purchases'),
+                      );
+                    },
+                  ),
+                ],
                 _buildDivider(),
                 _buildListItem(
                   icon: Icons.bar_chart_rounded,
@@ -548,10 +588,12 @@ class _SettingsPageState extends State<SettingsPage> {
               animation: Listenable.merge([
                 AppSettingsService.instance.lastPaymentMethodNotifier,
                 AppSettingsService.instance.autoPrintNotifier,
+                AppSettingsService.instance.autoShowEBillNotifier,
                 AppSettingsService.instance.lowStockThresholdNotifier,
               ]),
               builder: (context, _) {
                 final autoPrint = AppSettingsService.instance.autoPrintReceipt;
+                final autoEBill = AppSettingsService.instance.autoShowEBill;
                 final payMethod =
                     AppSettingsService.instance.lastPaymentMethod;
                 final lowStock =
@@ -585,6 +627,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     _buildDivider(),
                     _buildListItem(
+                      icon: Icons.qr_code_2_rounded,
+                      title: 'Auto-Open E-Bill / E-Invoice',
+                      subtitle: autoEBill
+                          ? 'Show digital E-Invoice automatically after checkout'
+                          : 'Off by default (open anytime from snackbar or bills)',
+                      trailingWidget: Switch.adaptive(
+                        value: autoEBill,
+                        activeTrackColor:
+                            AppTheme.primaryColor.withValues(alpha: 0.5),
+                        activeThumbColor: AppTheme.primaryColor,
+                        onChanged: (val) =>
+                            AppSettingsService.instance.setAutoShowEBill(val),
+                      ),
+                      onTap: () =>
+                          AppSettingsService.instance.setAutoShowEBill(!autoEBill),
+                    ),
+                    _buildDivider(),
+                    _buildListItem(
                       icon: Icons.warning_amber_rounded,
                       title: 'Low-Stock Alert Threshold',
                       subtitle: 'Warn when quantity is $lowStock or less',
@@ -602,13 +662,17 @@ class _SettingsPageState extends State<SettingsPage> {
             AnimatedBuilder(
               animation: Listenable.merge([
                 AppSettingsService.instance.currencyNotifier,
+                AppSettingsService.instance.taxNameNotifier,
                 AppSettingsService.instance.vatEnabledNotifier,
                 AppSettingsService.instance.vatRateNotifier,
+                AppSettingsService.instance.taxInclusiveNotifier,
               ]),
               builder: (context, _) {
                 final curr = AppSettingsService.instance.currentCurrency;
                 final isTax = AppSettingsService.instance.isTaxEnabled;
+                final taxName = AppSettingsService.instance.taxName;
                 final taxRate = AppSettingsService.instance.taxRate;
+                final isInclusive = AppSettingsService.instance.isTaxInclusive;
 
                 return _buildListGroup(
                   children: [
@@ -640,9 +704,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     _buildDivider(),
                     _buildListItem(
                       icon: Icons.receipt_long_rounded,
-                      title: 'Tax Billing (GST / VAT)',
+                      title: 'Tax Billing (VAT / GST)',
                       subtitle: isTax
-                          ? 'Enabled (${taxRate.toStringAsFixed(taxRate % 1 == 0 ? 0 : 1)}% Tax applied at checkout)'
+                          ? 'Enabled (${taxRate.toStringAsFixed(taxRate % 1 == 0 ? 0 : 1)}% $taxName • ${isInclusive ? 'Inclusive' : 'Added at checkout'})'
                           : 'Disabled (Tax-free billing)',
                       trailingWidget: Switch.adaptive(
                         value: isTax,
@@ -661,8 +725,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       _buildDivider(),
                       _buildListItem(
                         icon: Icons.percent_rounded,
-                        title: 'Tax Rate (%)',
-                        subtitle: 'Current rate: ${taxRate.toStringAsFixed(1)}%',
+                        title: '$taxName Rate & Label',
+                        subtitle:
+                            'Current: $taxName ${taxRate.toStringAsFixed(taxRate % 1 == 0 ? 0 : 1)}% (tap to change)',
                         trailingWidget: Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 4),
@@ -682,6 +747,40 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                         ),
                         onTap: () => _showTaxRateDialog(context),
+                      ),
+                      _buildDivider(),
+                      _buildListItem(
+                        icon: Icons.percent_rounded,
+                        title: 'Prices Include $taxName',
+                        subtitle: isInclusive
+                            ? 'Item prices already include $taxName'
+                            : '$taxName is added on top at checkout',
+                        trailingWidget: Switch.adaptive(
+                          value: isInclusive,
+                          activeTrackColor:
+                              AppTheme.primaryColor.withValues(alpha: 0.5),
+                          activeThumbColor: AppTheme.primaryColor,
+                          onChanged: (val) =>
+                              AppSettingsService.instance.setTaxInclusive(val),
+                        ),
+                        onTap: () => AppSettingsService.instance
+                            .setTaxInclusive(!isInclusive),
+                      ),
+                      _buildDivider(),
+                      BlocBuilder<ShopBloc, ShopState>(
+                        builder: (context, shopState) {
+                          final trn = shopState is ShopLoaded
+                              ? shopState.shop.trn.trim()
+                              : '';
+                          return _buildListItem(
+                            icon: Icons.check_circle_outline_rounded,
+                            title: 'TRN / Tax Registration No.',
+                            subtitle: trn.isNotEmpty
+                                ? 'TRN: $trn (printed on Tax E-Invoices)'
+                                : 'Tap to add TRN / GSTIN for Tax E-Invoices',
+                            onTap: () => context.push('/shop'),
+                          );
+                        },
                       ),
                     ],
                   ],
@@ -705,7 +804,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 _buildListItem(
                   icon: Icons.file_upload_outlined,
                   title: 'Import Inventory',
-                  subtitle: 'Bulk load products from CSV',
+                  subtitle: 'Bulk load products from CSV or Excel (.xlsx)',
                   onTap: () => _handleImport(context),
                 ),
                 _buildDivider(),

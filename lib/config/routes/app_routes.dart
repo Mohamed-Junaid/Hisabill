@@ -12,11 +12,14 @@ import '../../features/product/presentation/pages/add_product_page.dart';
 import '../../features/product/presentation/pages/edit_product_page.dart';
 import '../../features/product/presentation/pages/product_list_page.dart';
 import '../../features/product/presentation/pages/receive_stock_page.dart';
+import '../../features/purchase/presentation/pages/purchase_history_page.dart';
 import '../../features/sales/presentation/pages/sales_history_page.dart';
 import '../../features/sales/presentation/pages/sales_report_page.dart';
 import '../../features/settings/presentation/pages/settings_page.dart';
 import '../../features/shop/presentation/pages/shop_details_page.dart';
 import '../../features/splash/presentation/pages/splash_page.dart';
+import '../../features/supplier/domain/entities/supplier.dart';
+import '../../features/supplier/presentation/pages/suppliers_page.dart';
 
 final RouteObserver<ModalRoute<void>> routeObserver =
     RouteObserver<ModalRoute<void>>();
@@ -67,7 +70,9 @@ final router = GoRouter(
         ),
         GoRoute(
           path: 'receive',
-          builder: (context, state) => const ReceiveStockPage(),
+          builder: (context, state) => ReceiveStockPage(
+            initialSupplier: state.extra as Supplier?,
+          ),
         ),
         GoRoute(
           path: 'edit/:id',
@@ -96,6 +101,14 @@ final router = GoRouter(
     GoRoute(
       path: '/customers',
       builder: (context, state) => const CustomersPage(),
+    ),
+    GoRoute(
+      path: '/suppliers',
+      builder: (context, state) => const SuppliersPage(),
+    ),
+    GoRoute(
+      path: '/purchases',
+      builder: (context, state) => const PurchaseHistoryPage(),
     ),
   ],
 );

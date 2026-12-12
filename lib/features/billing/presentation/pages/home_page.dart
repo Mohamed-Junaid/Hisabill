@@ -940,8 +940,10 @@ class _HomePageState extends State<HomePage>
       child: AnimatedBuilder(
         animation: Listenable.merge([
           AppSettingsService.instance.currencyNotifier,
+          AppSettingsService.instance.taxNameNotifier,
           AppSettingsService.instance.vatEnabledNotifier,
           AppSettingsService.instance.vatRateNotifier,
+          AppSettingsService.instance.taxInclusiveNotifier,
         ]),
         builder: (context, _) {
           return LayoutBuilder(

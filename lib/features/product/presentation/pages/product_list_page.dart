@@ -8,6 +8,7 @@ import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/responsive_center.dart';
 import '../../domain/entities/product.dart';
 import '../bloc/product_bloc.dart';
+import '../widgets/import_products_sheet.dart';
 
 class ProductListPage extends StatefulWidget {
   const ProductListPage({super.key});
@@ -65,49 +66,16 @@ class _ProductListPageState extends State<ProductListPage> {
 
   void _handleImport(BuildContext context) async {
     try {
-      final products = await CsvService.instance.pickAndParseCsv();
-      if (products != null) {
-        if (products.isEmpty) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('No valid products found in CSV file.'),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
-          return;
-        }
+      final spreadsheet = await CsvService.instance.pickSpreadsheet();
+      if (spreadsheet == null || !context.mounted) return;
 
-        if (context.mounted) {
-          final confirm = await showDialog<bool>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('Import Products'),
-              content: Text(
-                  'Found ${products.length} product(s) in CSV.\n\nImport them into Inventory? Existing barcodes will be updated.'),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancel'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.primaryColor,
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Import'),
-                ),
-              ],
-            ),
-          );
+      final products = await ImportProductsSheet.show(
+        context,
+        spreadsheet: spreadsheet,
+      );
+      if (products == null || products.isEmpty || !context.mounted) return;
 
-          if (confirm == true && context.mounted) {
-            context.read<ProductBloc>().add(ImportProducts(products));
-          }
-        }
-      }
+      context.read<ProductBloc>().add(ImportProducts(products));
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -339,7 +307,7 @@ class _ProductListPageState extends State<ProductListPage> {
                     Icon(Icons.file_upload_outlined,
                         color: AppTheme.primaryColor),
                     SizedBox(width: 12),
-                    Text('Import from CSV'),
+                    Text('Import CSV / Excel'),
                   ],
                 ),
               ),
@@ -614,7 +582,7 @@ class _ProductListPageState extends State<ProductListPage> {
                     children: [
                       Icon(Icons.file_upload_outlined, size: 19),
                       SizedBox(width: 7),
-                      Text('Import CSV', style: TextStyle(height: 1.0)),
+                      Text('Import Sheet', style: TextStyle(height: 1.0)),
                     ],
                   ),
                 ),

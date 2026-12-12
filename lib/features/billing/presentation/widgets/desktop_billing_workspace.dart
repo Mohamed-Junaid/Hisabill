@@ -13,11 +13,13 @@ import '../../../customer/presentation/bloc/customer_bloc.dart';
 import '../../../product/presentation/bloc/product_bloc.dart';
 import '../../../sales/domain/entities/sale_order.dart';
 import '../../../sales/presentation/bloc/sales_bloc.dart';
+import '../../../shop/domain/entities/shop.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
 import '../../domain/entities/cart_item.dart';
 import '../bloc/billing_bloc.dart';
 import 'bill_discount_control.dart';
 import 'cart_scroll_helper.dart';
+import 'e_invoice_sheet.dart';
 import 'quick_calculator_sheet.dart';
 
 /// Desktop POS split-screen workspace: searchable product grid + USB scanner on
@@ -48,6 +50,7 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
   late String _paymentMethod;
   Customer? _selectedCustomer;
   bool _isProcessing = false;
+  SaleOrder? _lastCompletedOrder;
   List<CartItem> _prevCartItems = const [];
 
   static const _paymentMethods = ['Cash', 'Card', 'UPI', 'Credit'];
@@ -455,9 +458,10 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
     setState(() => _isProcessing = true);
     try {
       final settings = AppSettingsService.instance;
-      final netSubtotal = billingState.netSubtotal;
-      final vatAmount = settings.calculateVat(netSubtotal);
-      final grandTotal = settings.calculateGrandTotal(netSubtotal);
+      final rawSubtotal = billingState.netSubtotal;
+      final vatAmount = settings.calculateVat(rawSubtotal);
+      final netSubtotal = settings.calculateNetSubtotal(rawSubtotal);
+      final grandTotal = settings.calculateGrandTotal(rawSubtotal);
 
       final paidNow = isCredit
           ? (double.tryParse(_paidCreditController.text.trim()) ?? 0.0)
@@ -521,8 +525,24 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
       context.read<BillingBloc>().add(ClearCartEvent());
       _cashController.clear();
       _paidCreditController.clear();
-      setState(() => _selectedCustomer = null);
+      setState(() {
+        _selectedCustomer = null;
+        _lastCompletedOrder = order;
+      });
       SoundService.instance.playScanSound();
+
+      final shopState = context.read<ShopBloc>().state;
+      final activeShop =
+          shopState is ShopLoaded ? shopState.shop : const Shop(name: 'Hisabill');
+
+      if (settings.autoShowEBill) {
+        await EInvoiceSheet.show(
+          context,
+          order: order,
+          shop: activeShop,
+        );
+      }
+      if (!mounted) return;
 
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
@@ -533,7 +553,20 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
             ),
             backgroundColor: AppTheme.successColor,
             behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 2),
+            duration: const Duration(seconds: 4),
+            action: SnackBarAction(
+              label: 'E-Invoice',
+              textColor: Colors.white,
+              onPressed: () {
+                if (mounted) {
+                  EInvoiceSheet.show(
+                    context,
+                    order: order,
+                    shop: activeShop,
+                  );
+                }
+              },
+            ),
           ),
         );
       _searchFocusNode.requestFocus();
@@ -560,8 +593,10 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
     return AnimatedBuilder(
       animation: Listenable.merge([
         AppSettingsService.instance.currencyNotifier,
+        AppSettingsService.instance.taxNameNotifier,
         AppSettingsService.instance.vatEnabledNotifier,
         AppSettingsService.instance.vatRateNotifier,
+        AppSettingsService.instance.taxInclusiveNotifier,
         AppSettingsService.instance.lowStockThresholdNotifier,
         AppSettingsService.instance.customCategoriesNotifier,
       ]),
@@ -1047,9 +1082,10 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
     final settings = AppSettingsService.instance;
     final itemCount =
         billingState.cartItems.fold<int>(0, (sum, i) => sum + i.quantity);
-    final netSubtotal = billingState.netSubtotal;
-    final vatAmount = settings.calculateVat(netSubtotal);
-    final grandTotal = settings.calculateGrandTotal(netSubtotal);
+    final rawSubtotal = billingState.netSubtotal;
+    final vatAmount = settings.calculateVat(rawSubtotal);
+    final netSubtotal = settings.calculateNetSubtotal(rawSubtotal);
+    final grandTotal = settings.calculateGrandTotal(rawSubtotal);
 
     final cashTendered = double.tryParse(_cashController.text.trim()) ?? 0.0;
     final cashChange =
@@ -1103,6 +1139,30 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
                   icon: const Icon(
                     Icons.delete_outline_rounded,
                     color: AppTheme.errorColor,
+                  ),
+                ),
+              ] else if (_lastCompletedOrder != null) ...[
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    minimumSize: Size.zero,
+                  ),
+                  onPressed: () {
+                    final shopState = context.read<ShopBloc>().state;
+                    final activeShop = shopState is ShopLoaded
+                        ? shopState.shop
+                        : const Shop(name: 'Hisabill');
+                    EInvoiceSheet.show(
+                      context,
+                      order: _lastCompletedOrder!,
+                      shop: activeShop,
+                    );
+                  },
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                  label: Text(
+                    'E-Bill #${_lastCompletedOrder!.orderNumber}',
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
               ],
@@ -1384,7 +1444,7 @@ class _DesktopBillingWorkspaceState extends State<DesktopBillingWorkspace> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      '${settings.taxName} (${settings.vatRate.toStringAsFixed(0)}%)',
+                      '${settings.taxName} (${settings.vatRate.toStringAsFixed(settings.vatRate % 1 == 0 ? 0 : 1)}%${settings.isTaxInclusive ? ' incl.' : ''})',
                       style: const TextStyle(
                         fontSize: 12.5,
                         color: AppTheme.mutedText,

@@ -11,10 +11,12 @@ import '../../../billing/presentation/pages/home_page.dart';
 import '../../../customer/presentation/pages/customers_page.dart';
 import '../../../home/presentation/pages/shop_home_page.dart';
 import '../../../product/presentation/pages/product_list_page.dart';
+import '../../../purchase/presentation/pages/purchase_history_page.dart';
 import '../../../sales/presentation/pages/sales_history_page.dart';
 import '../../../sales/presentation/pages/sales_report_page.dart';
 import '../../../settings/presentation/pages/settings_page.dart';
 import '../../../shop/presentation/bloc/shop_bloc.dart';
+import '../../../supplier/presentation/pages/suppliers_page.dart';
 
 class MainNavigationScreen extends StatefulWidget {
   const MainNavigationScreen({super.key});
@@ -28,17 +30,21 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   static const int _tabCustomers = 5;
   static const int _tabSalesReports = 6;
+  static const int _tabSuppliers = 7;
+  static const int _tabPurchases = 8;
 
   // ooOoo order: Home (0), Inventory (1), SCAN (2), Transactions (3), More (4)
-  // Desktop sidebar also adds shortcuts for Customers (5) and Sales Reports (6).
+  // Desktop sidebar also adds shortcuts for Customers (5), Sales Reports (6), Suppliers (7), and Purchases (8).
   final List<Widget> _pages = const [
-    ShopHomePage(),     // 0: Home
-    ProductListPage(),  // 1: Inventory
-    HomePage(),         // 2: SCAN
-    SalesHistoryPage(), // 3: Transactions
-    SettingsPage(),     // 4: More
-    CustomersPage(),    // 5: Customers (Desktop sidebar)
-    SalesReportPage(),  // 6: Sales Reports (Desktop sidebar)
+    ShopHomePage(),        // 0: Home
+    ProductListPage(),     // 1: Inventory
+    HomePage(),            // 2: SCAN
+    SalesHistoryPage(),    // 3: Transactions
+    SettingsPage(),        // 4: More
+    CustomersPage(),       // 5: Customers (Desktop sidebar)
+    SalesReportPage(),     // 6: Sales Reports (Desktop sidebar)
+    SuppliersPage(),       // 7: Suppliers (Desktop sidebar)
+    PurchaseHistoryPage(), // 8: Purchases (Desktop sidebar)
   ];
 
   @override
@@ -625,6 +631,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                       icon: Icons.people_outline_rounded,
                       selectedIcon: Icons.people_rounded,
                       label: 'Customers',
+                    ),
+                    _buildSidebarItem(
+                      index: _tabSuppliers,
+                      icon: Icons.local_shipping_outlined,
+                      selectedIcon: Icons.local_shipping_outlined,
+                      label: 'Suppliers',
+                    ),
+                    _buildSidebarItem(
+                      index: _tabPurchases,
+                      icon: Icons.inventory_2_outlined,
+                      selectedIcon: Icons.inventory_2_rounded,
+                      label: 'Purchases',
                     ),
                     _buildSidebarItem(
                       index: _tabSalesReports,
